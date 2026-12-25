@@ -349,6 +349,7 @@ export async function openReplicaRuntime(init: Init) {
     config,
     serverOwner: init.owner,
     serverAccount: account,
+    serverAccountKind: "server-key",
   });
   const transport = createDpv2ReplicaTransport({
     finality: createReplicaFinalityHints({
@@ -357,7 +358,7 @@ export async function openReplicaRuntime(init: Init) {
       }),
     }),
     owner: init.owner,
-    masterKey: new Uint8Array(init.master),
+    keyring: { legacyMasterSig: new Uint8Array(init.master) },
     storage,
     gateway: createGatewayClient(gatewayUrl),
     signer: createServerSigner(account, config.gateway),

@@ -37,6 +37,26 @@ describe("createRateLimitPolicyFeed", () => {
     expect(seen).toHaveLength(2);
   });
 
+  it("returns the transport response and notifies later subscribers when one throws", async () => {
+    const response = new Response("stored", {
+      headers: { "ratelimit-policy": '"put";q=5;w=1' },
+    });
+    const feed = createRateLimitPolicyFeed(async () => response);
+    const throwing = vi.fn(() => {
+      throw new Error("subscriber failed");
+    });
+    const later = vi.fn();
+    feed.subscribe(throwing);
+    feed.subscribe(later);
+
+    await expect(feed.fetch("https://storage.test/")).resolves.toBe(response);
+    expect(throwing).toHaveBeenCalledTimes(1);
+    expect(later).toHaveBeenCalledTimes(1);
+    expect(later).toHaveBeenCalledWith({
+      named: { put: { limit: 5, windowMs: 1_000 } },
+    });
+  });
+
   it("sends through the fetch it was given, leaving globalThis.fetch alone", async () => {
     const global = vi.fn(async () => new Response(""));
     vi.stubGlobal("fetch", global);

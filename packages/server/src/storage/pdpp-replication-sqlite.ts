@@ -180,6 +180,7 @@ export function createReplicationJournal(
   writerId: () => string,
   /** Called after each own operation is appended, inside its transaction. */
   appended?: () => void,
+  assertSourceWriteOpen?: () => void,
 ) {
   const settings = () =>
     db.prepare("SELECT * FROM pdpp_replica_settings WHERE id = 1").get() as
@@ -535,6 +536,7 @@ export function createReplicationJournal(
   }
   /** Lifecycle, blob claims, every record and tombstone, then completions. */
   function captureCurrentState() {
+    assertSourceWriteOpen?.();
     const bindings = db
       .prepare("SELECT * FROM pdpp_instance_binding ORDER BY instance")
       .all() as Binding[];

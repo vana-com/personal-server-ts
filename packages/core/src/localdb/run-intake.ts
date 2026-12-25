@@ -1,3 +1,7 @@
+import { stageBlobNames } from "./blob-names.js";
+import { ConnectionEvidence } from "./log-observation.js";
+import { nextRegistryObservation } from "../stream-sync/registry-observation.js";
+import { SourceWriteFencedError } from "./source-delete-admission.js";
 import {
   systemStreamIdentity,
   type SystemStreamDescriptor,
@@ -15,9 +19,9 @@ import {
   canonicalJson,
   controlHashes,
   controlScope,
+  parseScope,
   deriveKeyCheck,
   isPlainObject,
-  pkHash,
   primaryKeyValues,
   streamScope,
   toHex,
@@ -37,7 +41,7 @@ import {
   type ConnectionCheckpoint,
   type IntakeDeclarations,
 } from "../stream-sync/intake.js";
-import { syncBeforeBegin } from "./bootstrap.js";
+import { syncBeforeBegin } from "./sync-before-begin.js";
 import { foldAppliedCursors } from "./cursor.js";
 import {
   captureDeleteEpochs,
@@ -50,6 +54,14 @@ import { announceRecordsCommitted, type LocalSyncDeps } from "./deps.js";
 import type { SqlStatement } from "./driver.js";
 import { checkRunFence } from "./fence.js";
 import { runOwnsConnectionState } from "./run-generation-guard.js";
+import {
+  guardRetainedTypedKey,
+  hashTypedKey,
+  mayHaveLegacyInteger,
+  readTypedKeyWitnesses,
+  resolveLegacyIntegerKey,
+  typedKeyAddress,
+} from "./legacy-typed-key.js";
 import {
   ADMIT_ROW_OFFSET,
   admitUpserts,
@@ -66,6 +78,12 @@ export interface RunIntakeStore {
     runId: string,
     req: BeginRequest,
     declarations: IntakeDeclarations,
+    /**
+     * `ownerDelete`: the person's own delete of a record, of the one selected
+     * stream. The connector's version does not decide it (`publish-plan.ts`).
+     * Never taken from a host's request.
+     */
+    options?: { readonly ownerDelete?: boolean },
   ): Promise<BeginResponse>;
   batch(runId: string, req: BatchRequest): Promise<BatchResponse>;
   /** The connection's saved cursors (`ConnectionCheckpoint`), or null. */
@@ -225,7 +243,7 @@ export const STAGED_KEY_CONFLICTS: readonly string[] = [
 ];
 const ROW_CHECK = `CREATE TEMP TRIGGER intake_rows_check BEFORE INSERT ON main.run_rows BEGIN
   SELECT RAISE(ABORT,'connection_stopped') WHERE ${FENCED};
-  SELECT RAISE(ABORT,'key_type_conflict') WHERE
+  SELECT RAISE(ABORT,'key_type_conflict') WHERE NEW.pk_hash='' OR
     ${STAGED_KEY_CONFLICTS.join("\n    OR ")};
 END`;
 const BATCH_CHECK = `CREATE TEMP TRIGGER intake_batch_check BEFORE UPDATE OF last_batch ON main.runs BEGIN
@@ -233,6 +251,50 @@ const BATCH_CHECK = `CREATE TEMP TRIGGER intake_batch_check BEFORE UPDATE OF las
 END`;
 
 /** Begin and batch stage durable rows; end owns their merge into records. */
+/**
+ * What the person's delete of a record declares: its one stream, with the key
+ * and the version the log has for it (this device's own, before anything is
+ * published). The artifact may be older than the stream's version, may not know
+ * the stream, or may have a key that the log refused.
+ */
+async function ownerDeleteStream(
+  db: LocalSyncDeps["db"],
+  req: BeginRequest,
+  given: IntakeDeclarations,
+): Promise<{ declarations: IntakeDeclarations; version: string }> {
+  const name = req.selectedStreams?.[0];
+  const [held] = await db.query<{
+    primary_key: string;
+    version: string | null;
+    semantics: IntakeDeclarations["streams"][number]["semantics"];
+  }>(
+    `SELECT COALESCE(v.primary_key, s.primary_key) AS primary_key, s.semantics,
+            COALESCE(v.profile_version, s.profile_version, s.floor_version) AS version
+       FROM stream_state s LEFT JOIN stream_versions v
+         ON v.connection_id = s.connection_id AND v.stream = s.stream AND v.version = s.head_version
+      WHERE s.connection_id = ? AND s.stream = ?`,
+    [controlScope(req.connector, ""), name ?? ""],
+  );
+  if (!name || !held) throw invalid("the stream is not held");
+  const declared = given.streams.find((stream) => stream.name === name);
+  return {
+    version: held.version ?? given.version,
+    declarations: {
+      ...given,
+      streams: [
+        {
+          semantics: held.semantics,
+          ...declared,
+          name,
+          primaryKey: JSON.parse(held.primary_key) as string[],
+          // Declared for the artifact's key, which may be another one.
+          keyTypes: undefined,
+        },
+      ],
+    },
+  };
+}
+
 export function createRunIntakeStore(
   deps: LocalSyncDeps,
   systemStream?: SystemStreamDescriptor,
@@ -314,10 +376,31 @@ export function createRunIntakeStore(
     }
     return run;
   }
+  async function commitSourceBatch(
+    connector: string | undefined,
+    statements: readonly SqlStatement[],
+  ): Promise<Awaited<ReturnType<typeof db.batch>>> {
+    try {
+      return deps.sourceAdmission && connector
+        ? await deps.sourceAdmission.write({ connector }, () =>
+            db.batch(statements),
+          )
+        : await db.batch(statements);
+    } catch (error) {
+      if (error instanceof SourceWriteFencedError)
+        throw new RunIntakeError("connection_stopped");
+      throw error;
+    }
+  }
+
   return {
     checkpoint: (connector) => readConnectionCheckpoint(deps, connector),
-    begin: (runId, req, declarations) =>
+    begin: (runId, req, given, options) =>
       serial(runId, async () => {
+        const ownerDelete = options?.ownerDelete === true;
+        let declarations = given;
+        if (ownerDelete)
+          ({ declarations } = await ownerDeleteStream(db, req, given));
         if (
           !/^[A-Za-z0-9._-]{1,128}$/.test(runId) ||
           !isPlainObject(req as unknown)
@@ -496,6 +579,7 @@ export function createRunIntakeStore(
             metadataHash: hashes.activeMetadata,
             expectedVersion: BigInt(version),
           });
+          const started = nextRegistryObservation();
           try {
             const posted = await deps.registry.post({
               ownerAddress: deps.ownerAddress,
@@ -516,15 +600,21 @@ export function createRunIntakeStore(
           reconnected = true;
           // The successful compare-and-set is the control observation. Reuse
           // it while applying the log; a second GET adds no admission safety.
+          const active = {
+            found: true,
+            version,
+            dataHash: hashes.activeData,
+            metadataHash: hashes.activeMetadata,
+            deleted: false,
+          } as const;
           synced = await syncBeforeBegin(beginDeps, req.connector, {
             foreign: "report",
-            committedControl: {
-              found: true,
-              version,
-              dataHash: hashes.activeData,
-              metadataHash: hashes.activeMetadata,
-              deleted: false,
-            },
+            committedControl:
+              beginDeps.registry.recordCommittedControl?.(
+                id,
+                active,
+                started,
+              ) ?? active,
           });
           observed = synced.control ?? undefined;
           if (synced.unreachable)
@@ -564,10 +654,15 @@ export function createRunIntakeStore(
           `SELECT c.checkpoint,EXISTS(SELECT 1 FROM stream_state s WHERE s.connection_id=c.connection_id AND s.needs_full=1) AS needs_full FROM connections c WHERE c.connection_id=?`,
           [id],
         );
+        // A connect of a live connection resumes from its cursors, as a
+        // scheduled run does. Only a connect that starts a new lifetime of a
+        // deleted connection (`reconnected`) reads it whole: its old cursors
+        // belong to rows that are gone. A connector update or a changed
+        // declaration resets per stream below.
         const full =
           !systemStream &&
-          (req.connect === true ||
-            req.wantFull === true ||
+          (asksFullRead(req) ||
+            reconnected ||
             cached?.checkpoint == null ||
             cached.needs_full === 1);
         const collection = full ? "full_refresh" : "incremental";
@@ -603,7 +698,7 @@ export function createRunIntakeStore(
         // wrote it, here or on another device. An older connector than that
         // may misread it: refused, before anything is written. A version
         // order that is unknown (either is not semver) reads the stream in full.
-        if (!full) {
+        if (!full && !ownerDelete) {
           const written = await db.query<{
             stream: string;
             cursor_version: string;
@@ -635,6 +730,14 @@ export function createRunIntakeStore(
           );
           if (Object.keys(state).length === 0) state = null;
         }
+        // The sync above may have brought another key or version of the stream.
+        let profileVersion = declarations.version;
+        if (ownerDelete)
+          ({ declarations, version: profileVersion } = await ownerDeleteStream(
+            db,
+            req,
+            given,
+          ));
         let estimate: number;
         try {
           estimate = await deps.stampClock.waitUntil();
@@ -677,7 +780,10 @@ export function createRunIntakeStore(
             collection,
             admittedControlVersion,
             text,
-            JSON.stringify(response),
+            // Only this store writes the mark: a request cannot ask for it.
+            JSON.stringify(
+              ownerDelete ? { ...response, ownerDelete: true } : response,
+            ),
             req.selectedStreams === undefined
               ? null
               : JSON.stringify(req.selectedStreams),
@@ -735,7 +841,7 @@ export function createRunIntakeStore(
                   ? null
                   : (synced.connection?.generation ?? null),
                 JSON.stringify(d.primaryKey),
-                declarations.version,
+                profileVersion,
                 // A full read is what the stream's rows prove, not what the
                 // run's mode asked for: a windowed read, or one resumed from
                 // a cursor handed out before the run, is not one.
@@ -785,7 +891,7 @@ export function createRunIntakeStore(
         statements.push({ sql: "DROP TRIGGER temp.intake_begin_check" });
         for (let attempt = 0; ; attempt++) {
           try {
-            await db.batch(statements);
+            await commitSourceBatch(req.connector, statements);
             break;
           } catch (error) {
             if (String(error).includes("stamp_clock_wait")) {
@@ -853,8 +959,9 @@ export function createRunIntakeStore(
               stream: string;
               primary_key: string;
               semantics: string | null;
+              coverage_strategy: string | null;
             }>(
-              "SELECT stream,primary_key,semantics FROM run_streams WHERE run_id=?",
+              "SELECT stream,primary_key,semantics,coverage_strategy FROM run_streams WHERE run_id=?",
               [runId],
             )
           ).map((s) => [
@@ -862,6 +969,7 @@ export function createRunIntakeStore(
             {
               primaryKey: JSON.parse(s.primary_key) as string[],
               semantics: s.semantics,
+              singleton: s.coverage_strategy === "singleton_presence",
             },
           ]),
         );
@@ -869,10 +977,7 @@ export function createRunIntakeStore(
           run.selected_streams === null
             ? null
             : JSON.parse(run.selected_streams);
-        const rows: SqlStatement[] = [];
-        const upserts: AdmitRow[] = [];
-        let accepted = 0;
-        for (const record of req.records) {
+        const staged = req.records.map((record) => {
           if (
             !isPlainObject(record as unknown) ||
             !streams.has(record.stream) ||
@@ -886,57 +991,141 @@ export function createRunIntakeStore(
             record.op !== "delete"
           )
             throw invalid("invalid record op");
+          // spec-core §4 "Stream semantics", `append_only`: "Explicit
+          // deletion is permitted." A delete row is accepted on either
+          // semantics; append-only duplicates stay no-ops at ingest.
           const declaration = streams.get(record.stream)!;
-          if (
-            record.op === "delete" &&
-            declaration.semantics !== "mutable_state"
-          )
-            throw invalid("delete requires a mutable_state stream");
           const primaryKey = declaration.primaryKey;
-          let body: string;
-          let bodySha256: string;
-          let recordKey: string;
-          let hash: string;
-          let keyValues: string;
-          try {
-            keyValues = canonicalJson(
-              primaryKeyValues(record.data, primaryKey) as JsonValue,
+          const removed = record.op === "delete";
+          const keyOnly = removed && Object.keys(record.data).length === 0;
+          let data = record.data;
+          if (keyOnly) {
+            const key = record.key;
+            const explicit = Array.isArray(key) ? key : [key];
+            if (
+              primaryKey.length > 1 !== Array.isArray(key) ||
+              explicit.length !== primaryKey.length ||
+              !explicit.every(
+                (value) => typeof value === "string" && value.length > 0,
+              ) ||
+              !mayHaveLegacyInteger(explicit)
+            ) {
+              throw invalid("invalid record or primary key");
+            }
+            data = Object.fromEntries(
+              primaryKey.map((field, index) => [field, explicit[index]]),
             );
-            recordKey = computeRecordKeyFromData(record.data, primaryKey);
+          }
+          try {
+            const values = primaryKeyValues(data, primaryKey);
+            const recordKey = computeRecordKeyFromData(data, primaryKey);
             if (
               record.key !== undefined &&
-              !keyMatchesData(record.key, record.data, primaryKey)
-            )
+              !keyMatchesData(record.key, data, primaryKey)
+            ) {
               throw invalid("record key does not match data");
-            body = canonicalJson(record.data);
-            bodySha256 = toHex(sha256(new TextEncoder().encode(body)));
-            hash = await pkHash(
-              async (b) => sha256(b),
-              record.data,
+            }
+            return {
+              stream: record.stream,
+              removed,
+              keyOnly,
+              values,
+              recordKey,
+              data,
               primaryKey,
-            );
+              hash: hashTypedKey(values),
+              body: canonicalJson(data),
+            };
           } catch {
             throw invalid("invalid record or primary key");
           }
+        });
+        // Do not let alias resolution coalesce two different typed keys in
+        // the incoming batch, even if one matches a committed row.
+        const inputHashes = new Map<string, string>();
+        for (const { stream, recordKey, hash } of staged) {
+          const address = typedKeyAddress(stream, recordKey);
+          const prior = inputHashes.get(address);
+          if (prior !== undefined && prior !== hash) {
+            throw invalid("key_type_conflict");
+          }
+          inputHashes.set(address, hash);
+        }
+        // Resolve against committed identity or the same run only. The write
+        // transaction rechecks its eligible witness and all conflicting runs.
+        const witnesses = await readTypedKeyWitnesses(
+          db,
+          run.connection_id,
+          runId,
+          staged.filter(({ values }) => mayHaveLegacyInteger(values)),
+        );
+        const rows: SqlStatement[] = [];
+        const upserts: AdmitRow[] = [];
+        let accepted = 0;
+        for (const row of staged) {
+          const { stream, recordKey } = row;
+          const current = witnesses.get(typedKeyAddress(stream, recordKey));
+          let { values, hash, body } = row;
+          const guarded = mayHaveLegacyInteger(values);
+          let guardMode: Parameters<typeof guardRetainedTypedKey>[4] =
+            "incoming";
+          if (guarded && current?.hashes.size) {
+            // A live row decides. A removal decides only when no row is live: a
+            // key removed under both types has two, and can be saved again.
+            const live = current.live.size > 0;
+            const stored = live ? current.live : current.hashes;
+            guardMode = live ? "live" : "retained";
+            if (current.live.size > 1 || !stored.has(hash)) {
+              const original = resolveLegacyIntegerKey(values, stored);
+              if (!original) throw invalid("key_type_conflict");
+              values = [...original];
+              hash = hashTypedKey(values);
+              // The saved body and tombstone tuple retain their original types.
+              body = canonicalJson({
+                ...row.data,
+                ...Object.fromEntries(
+                  row.primaryKey.map((field, index) => [field, values[index]]),
+                ),
+              });
+            }
+          } else if (row.keyOnly) {
+            throw invalid("invalid record or primary key");
+          }
+          const stable = guarded
+            ? guardRetainedTypedKey(
+                run.connection_id,
+                runId,
+                row,
+                hash,
+                guardMode,
+              )
+            : { sql: "?", params: [hash] };
+          const keyValues = canonicalJson(values as JsonValue);
+          const bodySha256 = toHex(sha256(new TextEncoder().encode(body)));
           rows.push({
             sql: `INSERT OR REPLACE INTO run_rows(run_id,stream,pk_hash,record_key,body,body_sha256,op,pk_values)
-          SELECT ?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM runs WHERE run_id=? AND state='collecting' AND last_batch=?)`,
+          SELECT ?,?,${stable.sql},?,?,?,?,? WHERE EXISTS (SELECT 1 FROM runs WHERE run_id=? AND state='collecting' AND last_batch=?)`,
             params: [
               runId,
-              record.stream,
-              hash,
+              stream,
+              ...stable.params,
               recordKey,
               body,
               bodySha256,
-              record.op === "delete" ? "delete" : "upsert",
+              row.removed ? "delete" : "upsert",
               keyValues,
               runId,
               run.last_batch,
             ],
           });
-          if (record.op !== "delete")
+          // Always: a replaced row fires no delete trigger, so a delete staged
+          // over an upsert of the key must clear the upsert's names itself.
+          rows.push(
+            ...stageBlobNames(runId, stream, hash, row.removed ? null : body),
+          );
+          if (!row.removed)
             upserts.push({
-              stream: record.stream,
+              stream,
               pkHash: hash,
               recordKey,
               body,
@@ -950,7 +1139,10 @@ export function createRunIntakeStore(
         const { blocked, facts } = admitting
           ? await connectorBlockedStreams(deps, runId, run)
           : { blocked: new Set<string>(), facts: new Map() };
-        const admitted = upserts.filter((u) => !blocked.has(u.stream));
+        // Keep the previous singleton snapshot visible until the run ends.
+        const admitted = upserts.filter(
+          (u) => !blocked.has(u.stream) && !streams.get(u.stream)!.singleton,
+        );
         const admittedStreams = [...new Set(admitted.map((u) => u.stream))];
         const admission =
           admitting && admitted.length > 0
@@ -992,20 +1184,23 @@ export function createRunIntakeStore(
         }));
         let outcome: Awaited<ReturnType<typeof db.batch>>;
         try {
-          outcome = await db.batch([
-            { sql: ROW_CHECK },
-            { sql: BATCH_CHECK },
-            ...rows,
-            ...admission,
-            ...guardMarks,
-            {
-              sql: "UPDATE runs SET last_batch=? WHERE run_id=? AND state='collecting' AND last_batch=?",
-              params: [req.batch, runId, run.last_batch],
-            },
-            ...marks,
-            { sql: "DROP TRIGGER temp.intake_rows_check" },
-            { sql: "DROP TRIGGER temp.intake_batch_check" },
-          ]);
+          outcome = await commitSourceBatch(
+            parseScope(run.connection_id)?.connector,
+            [
+              { sql: ROW_CHECK },
+              { sql: BATCH_CHECK },
+              ...rows,
+              ...admission,
+              ...guardMarks,
+              {
+                sql: "UPDATE runs SET last_batch=? WHERE run_id=? AND state='collecting' AND last_batch=?",
+                params: [req.batch, runId, run.last_batch],
+              },
+              ...marks,
+              { sql: "DROP TRIGGER temp.intake_rows_check" },
+              { sql: "DROP TRIGGER temp.intake_batch_check" },
+            ],
+          );
           if (
             outcome.changes[
               rows.length + admission.length + guardMarks.length + 2
@@ -1051,6 +1246,20 @@ export function createRunIntakeStore(
 }
 
 /**
+ * Whether a run asks to read its connection in full. `wantFull` says so; a
+ * `connect` that leaves `wantFull` out keeps the meaning `connect` had before
+ * it resumed: Account's embed writer sends exactly that for a stream RSS read
+ * whole. A connect that sends `wantFull: false` (the desktop's Import)
+ * resumes from the connection's cursors.
+ */
+function asksFullRead(request: BeginRequest): boolean {
+  return (
+    request.wantFull === true ||
+    (request.connect === true && request.wantFull === undefined)
+  );
+}
+
+/**
  * An explicit full collection needs no remote checkpoint. Its local head is
  * the immutable replacement basis; publish compares that log position and
  * control lifetime atomically. A competing commit applies the winner and
@@ -1058,6 +1267,8 @@ export function createRunIntakeStore(
  * Retry admission, reconnect and repair still need an authoritative read, and
  * so does a device that has not joined the connection (`authoritative`). A
  * cold stamp clock also needs that contact; the local shortcut cannot anchor it.
+ * A connect that resumes reads the registry as a scheduled run does: its
+ * cursors hold only while the lifetime that wrote them is still the live one.
  */
 async function collectionBasis(
   deps: LocalSyncDeps,
@@ -1067,6 +1278,7 @@ async function collectionBasis(
   if (
     !authoritative &&
     request.connect === true &&
+    asksFullRead(request) &&
     request.expectedControlVersion === undefined
   ) {
     const id = controlScope(request.connector, "");
@@ -1076,7 +1288,7 @@ async function collectionBasis(
       >(
         `SELECT connection_id AS connectionId, connector, ns, generation,
           control_state AS controlState, control_version AS controlVersion,
-          apply_partial AS partial FROM connections WHERE connection_id=?`,
+          apply_partial & 1 AS partial FROM connections WHERE connection_id=?`,
         [id],
       );
       if (
@@ -1089,7 +1301,14 @@ async function collectionBasis(
         row?.controlState === "active"
           ? { kind: "active", generation: row.generation }
           : { kind: "absent" };
-      return { connection: row ?? null, control, unreachable: false };
+      return new ConnectionEvidence(deps, id, id).settleWithoutRead(
+        "local-intake",
+        {
+          connection: row ?? null,
+          control,
+          unreachable: false,
+        },
+      );
     });
     if (local) return local;
   }

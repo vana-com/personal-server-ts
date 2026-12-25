@@ -1,3 +1,4 @@
+import { HOLD_FOR_TESTS } from "@opendatalabs/personal-server-ts-core/test-utils";
 import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import { createMemoryStreamSyncBlobs } from "../../../core/src/stream-sync/memory-registry.js";
 import { fixtureProjections } from "./import-projection.test-utils.js";
@@ -32,10 +33,7 @@ import {
 import { importLegacySource } from "../../../core/src/localdb/legacy-import.js";
 import { retireLegacyCopies } from "../../../core/src/localdb/legacy-retire.js";
 import { connectionQueue } from "../../../core/src/localdb/queue.js";
-import type {
-  LegacyWriteSeal,
-  LegacyWriteHold,
-} from "../../../core/src/storage/legacy-write-seal.js";
+import type { LegacyWriteSeal } from "../../../core/src/storage/legacy-write-seal.js";
 import type { DeclarationSnapshot } from "../../../core/src/pdpp/types.js";
 import type { SqlDriver } from "../../../core/src/localdb/driver.js";
 import type { LocalSyncDeps } from "../../../core/src/localdb/deps.js";
@@ -99,7 +97,7 @@ async function fixture() {
     }),
   );
   const index = createIndexManager(db);
-  index.insert({} as LegacyWriteHold, {
+  index.insert(HOLD_FOR_TESTS, {
     fileId: null,
     path: "copy.json",
     scope: "fixture.profile",

@@ -19,16 +19,14 @@ import type { ServerSigner } from "../../signing/signer.js";
 import type { Logger } from "../../logger/index.js";
 import type { DataStoragePort } from "../../ports/index.js";
 import { TOMBSTONE_DATA_HASH, TOMBSTONE_METADATA_HASH } from "../tombstone.js";
+import { DrkWriterConfigError } from "../../keys/owner-keyring.js";
 
 vi.mock("@opendatalabs/vana-sdk/browser", () => ({
-  deriveScopeKey: vi.fn(),
+  scopeKey: vi.fn(),
   encryptWithPassword: vi.fn(),
 }));
 
-import {
-  deriveScopeKey,
-  encryptWithPassword,
-} from "@opendatalabs/vana-sdk/browser";
+import { scopeKey, encryptWithPassword } from "@opendatalabs/vana-sdk/browser";
 
 const SCOPE = "instagram.profile";
 const COLLECTED_AT = "2026-01-21T10:00:00Z";
@@ -129,7 +127,7 @@ function makeMockDeps(): UploadWorkerDeps {
     storageAdapter: mockStorageAdapter as StorageAdapter,
     gateway: mockGateway as GatewayClient,
     signer: mockSigner as ServerSigner,
-    masterKey: new Uint8Array(65).fill(0xaa),
+    keyring: { legacyMasterSig: new Uint8Array(65).fill(0xaa) },
     serverOwner: OWNER,
     logger: mockLogger as Logger,
   };
@@ -143,7 +141,7 @@ describe("upload worker", () => {
   beforeEach(() => {
     vi.clearAllMocks();
 
-    (deriveScopeKey as ReturnType<typeof vi.fn>).mockReturnValue(SCOPE_KEY);
+    (scopeKey as ReturnType<typeof vi.fn>).mockReturnValue(SCOPE_KEY);
     (encryptWithPassword as ReturnType<typeof vi.fn>).mockResolvedValue(
       ENCRYPTED_BYTES,
     );
@@ -241,7 +239,7 @@ describe("upload worker", () => {
 
       await uploadOne(deps, entry);
 
-      expect(deriveScopeKey).toHaveBeenCalledWith(deps.masterKey, SCOPE);
+      expect(scopeKey).toHaveBeenCalledWith(deps.keyring, SCOPE);
       expect(encryptWithPassword).toHaveBeenCalledWith(
         expect.any(Uint8Array),
         SCOPE_KEY_HEX,
@@ -396,6 +394,14 @@ describe("upload worker", () => {
   });
 
   describe("uploadAll", () => {
+    it("refuses a DRK write configuration whose keyring holds no DRK before reading anything", async () => {
+      const deps = { ...makeMockDeps(), drkActive: true };
+      await expect(uploadAll(deps)).rejects.toBeInstanceOf(
+        DrkWriterConfigError,
+      );
+      expect(encryptWithPassword).not.toHaveBeenCalled();
+    });
+
     it("processes all unsynced entries", async () => {
       const deps = makeMockDeps();
       const entries = [
@@ -1321,7 +1327,7 @@ describe("uploadAll — upload size cap and bounded retry", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    (deriveScopeKey as ReturnType<typeof vi.fn>).mockReturnValue(SCOPE_KEY);
+    (scopeKey as ReturnType<typeof vi.fn>).mockReturnValue(SCOPE_KEY);
     (encryptWithPassword as ReturnType<typeof vi.fn>).mockResolvedValue(
       new Uint8Array([0xde, 0xad, 0xbe, 0xef]),
     );
@@ -1540,7 +1546,7 @@ describe("uploadAll — terminal entries, failure clock and removals", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    (deriveScopeKey as ReturnType<typeof vi.fn>).mockReturnValue(SCOPE_KEY);
+    (scopeKey as ReturnType<typeof vi.fn>).mockReturnValue(SCOPE_KEY);
     (encryptWithPassword as ReturnType<typeof vi.fn>).mockResolvedValue(
       new Uint8Array([0xde, 0xad, 0xbe, 0xef]),
     );
@@ -1770,7 +1776,7 @@ describe("uploadAll — terminal state follows the row, not the path", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    (deriveScopeKey as ReturnType<typeof vi.fn>).mockReturnValue(SCOPE_KEY);
+    (scopeKey as ReturnType<typeof vi.fn>).mockReturnValue(SCOPE_KEY);
     (encryptWithPassword as ReturnType<typeof vi.fn>).mockResolvedValue(
       new Uint8Array([0xde, 0xad, 0xbe, 0xef]),
     );
@@ -1880,7 +1886,7 @@ describe("uploadAll — paged scan of a large backlog", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    (deriveScopeKey as ReturnType<typeof vi.fn>).mockReturnValue(SCOPE_KEY);
+    (scopeKey as ReturnType<typeof vi.fn>).mockReturnValue(SCOPE_KEY);
     (encryptWithPassword as ReturnType<typeof vi.fn>).mockResolvedValue(
       new Uint8Array([0xde, 0xad, 0xbe, 0xef]),
     );

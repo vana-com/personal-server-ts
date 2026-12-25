@@ -25,6 +25,11 @@ export type {
   GrantListItem,
 } from "@opendatalabs/vana-sdk/browser";
 
+export {
+  gatewayGrantLiveness,
+  parseGatewayGrantDeadline,
+} from "./gateway-grant.js";
+
 // §6 — the PDPP↔chain grant binding. Keyed by existing chain permission
 // identity; adds no field to any signed struct.
 export {
@@ -46,3 +51,13 @@ export {
   permissionKey,
   type PdppGrantBindingStore,
 } from "./pdpp-binding-store.js";
+// Design 2: the salted grant fingerprint listed in the PermissionsV2 slot.
+export {
+  computePdppGrantEntry,
+  isPdppGrantEntry,
+  newPdppGrantSalt,
+  pdppCanonicalJson,
+  PdppCanonicalJsonError,
+  PDPP_ENTRY_DOMAIN,
+  PDPP_ENTRY_PREFIX,
+} from "./pdpp-chain-entry.js";

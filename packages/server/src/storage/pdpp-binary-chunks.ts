@@ -141,6 +141,83 @@ export function* readBinaryChunks(
     throw new Error("excess binary chunks");
 }
 
+/**
+ * Bytes `start..endInclusive` of a stored value, without reading the rest and
+ * without hashing: for a caller that already verified this value whole. Only
+ * structure is checked, and only cheaply: the stored size must equal
+ * `expectedSize`, and chunk rows must be contiguous, non-empty and sum to that
+ * size (row lengths come from SQLite's row headers, so no chunk is read for
+ * this). Returns undefined when the value is absent, its size differs, or the
+ * window falls outside it. Follows readBinaryChunks' precedence: a manifest's
+ * chunks first, then the namespace's legacy whole-row table.
+ */
+export function readBinaryRange(
+  db: Database,
+  namespace: BinaryNamespace,
+  id: string,
+  expectedSize: number,
+  start: number,
+  endInclusive: number,
+): Uint8Array<ArrayBuffer> | undefined {
+  if (
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(endInclusive) ||
+    start < 0 ||
+    endInclusive < start ||
+    endInclusive >= expectedSize
+  )
+    return undefined;
+  const length = endInclusive - start + 1;
+  const table = legacy[namespace];
+  const hasManifest =
+    db
+      .prepare(
+        "SELECT 1 FROM pdpp_binary_manifests WHERE namespace=? AND blob_id=?",
+      )
+      .get(namespace, id) !== undefined;
+  if (table && !hasManifest) {
+    const row = db
+      .prepare(
+        `SELECT length(bytes) AS size, substr(bytes, ?, ?) AS bytes FROM ${table} WHERE blob_id=?`,
+      )
+      .get(start + 1, length, id) as
+      { size: number; bytes: Buffer } | undefined;
+    if (!row || row.size !== expectedSize || row.bytes.length !== length)
+      return undefined;
+    return new Uint8Array(row.bytes);
+  }
+  if (binaryLength(db, namespace, id) !== expectedSize) return undefined;
+  const rows = db
+    .prepare(
+      "SELECT position, length(bytes) AS size FROM pdpp_binary_chunks WHERE namespace=? AND blob_id=? ORDER BY position",
+    )
+    .all(namespace, id) as { position: number; size: number }[];
+  const out = new Uint8Array(length);
+  const read = db.prepare(
+    "SELECT bytes FROM pdpp_binary_chunks WHERE namespace=? AND blob_id=? AND position=?",
+  );
+  let offset = 0;
+  for (const [index, row] of rows.entries()) {
+    if (
+      row.position !== index ||
+      !row.size ||
+      row.size > BINARY_CHUNK_BYTES ||
+      offset + row.size > expectedSize
+    )
+      return undefined;
+    const from = Math.max(start, offset);
+    const to = Math.min(endInclusive + 1, offset + row.size);
+    if (from < to) {
+      const chunk = read.get(namespace, id, row.position) as
+        { bytes: Buffer } | undefined;
+      if (!chunk || chunk.bytes.length !== row.size) return undefined;
+      out.set(chunk.bytes.subarray(from - offset, to - offset), from - start);
+    }
+    offset += row.size;
+  }
+  return offset === expectedSize ? out : undefined;
+}
+
 /** Where a chunked read resumes: a chunk row and a byte offset inside it. */
 export interface BinaryCursor {
   position: number;

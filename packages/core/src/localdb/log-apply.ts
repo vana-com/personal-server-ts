@@ -1,4 +1,12 @@
 import {
+  ConnectionEvidence,
+  type ValidatedOutcome,
+  observedRegistryHint,
+  observeLogGeneration,
+  readCurrentLog,
+} from "./log-observation.js";
+import { logSuperseded } from "./log-superseded.js";
+import {
   readDeclarationBoundary,
   observeDeclaration,
   validateDeclarationChain,
@@ -65,11 +73,9 @@ import { keccakOf } from "../stream-sync/crypto-port.js";
 import { PARTS_IN_FLIGHT } from "../stream-sync/storage-retry.js";
 import { openSpool, SpooledObjectGoneError, type Spool } from "./log-spool.js";
 import { resolveBodies } from "./log-bodies.js";
-import { rebaseOnLog } from "./log-rebase.js";
-import { seedFromRecords } from "./log-seed.js";
 import { announceApplied } from "./apply-progress.js";
 import { cursorApplied } from "./cursor.js";
-import type { LocalSyncDeps } from "./deps.js";
+import type { LocalReadDeps } from "./deps.js";
 import { DeleteEpochChanged } from "./delete-epoch.js";
 import type { SqlStatement } from "./driver.js";
 import {
@@ -98,7 +104,7 @@ import {
   writeLogState,
   type LogState,
 } from "./log-state.js";
-import { recommitApplied } from "./log-recommit.js";
+import type { LogRecovery } from "./log-recovery.js";
 import { UpdateRequiredError } from "./update-required.js";
 import {
   failedRowStatement,
@@ -125,7 +131,7 @@ export {
  */
 
 export async function applySegmentOperations(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   segment: Segment,
   state?: LogState,
@@ -142,7 +148,7 @@ export async function applySegmentOperations(
  * operations of a segment are (in any order, any number of times).
  */
 export async function applySnapshotPart(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   part: SnapshotPart,
   state?: LogState,
@@ -173,10 +179,11 @@ export interface LogApplyContext {
   readonly keyCheck: string;
   readonly hashes: ControlHashes;
   /**
-   * The registry's row for the log from a listing the caller holds. A row
-   * behind this device's position is read again (see `applyLog`).
+   * The log row from the caller's listing. Refresh a row behind or naming a
+   * different head at this device's position before trusting it.
    */
-  readonly read?: Awaited<ReturnType<LocalSyncDeps["registry"]["read"]>>;
+  readonly read?: Awaited<ReturnType<LocalReadDeps["registry"]["read"]>>;
+  readonly controlRead?: Awaited<ReturnType<LocalReadDeps["registry"]["read"]>>;
 }
 
 /**
@@ -184,31 +191,79 @@ export interface LogApplyContext {
  * caller holds), one GET for the newest segment, one GET for each older segment
  * this device lacks.
  */
-export async function applyLog(
-  deps: LocalSyncDeps,
+export async function applyLogWith(
+  recovery: LogRecovery,
+  deps: LocalReadDeps,
   connectionId: string,
   context: LogApplyContext,
+  evidence = new ConnectionEvidence(
+    deps,
+    connectionId,
+    controlScope(context.connector, context.ns),
+  ),
+): Promise<ValidatedOutcome<{ readonly applied: number }>> {
+  if (context.controlRead) await evidence.control(context.controlRead);
+  else evidence.requireActiveControl(context.generation, context.hashes);
+  return evidence.settle(
+    await applyLogPlan(recovery, deps, connectionId, context, evidence),
+  );
+}
+
+async function applyLogPlan(
+  recovery: LogRecovery,
+  deps: LocalReadDeps,
+  connectionId: string,
+  context: LogApplyContext,
+  evidence: ConnectionEvidence,
   rebased = false,
 ): Promise<{ readonly applied: number }> {
   const scope = logScope(context.connector, context.ns);
+  observeLogGeneration(deps, connectionId, context.generation);
+  evidence.continueInLifetime();
   const local = await readLogState(deps, connectionId);
   // A log that does not continue this device's history: put back what only
   // that history held, then read the log from where both agree. Once per
   // pass: a log that diverges again under the second read is refused.
+  const originalDeps = deps;
   const rebase = async (registry: readonly SegmentRef[], why: string) => {
     if (rebased) throw new LogDivergedError(why);
-    await rebaseOnLog(deps, connectionId, context, local, registry);
-    return applyLog(deps, connectionId, context, true);
+    await recovery.rebaseOnLog(deps, connectionId, context, local, registry);
+    return applyLogPlan(
+      recovery,
+      originalDeps,
+      connectionId,
+      { ...context, read: undefined },
+      evidence,
+      true,
+    );
   };
-  // A listed row is a hint taken before this apply. One behind this device can
-  // be a listing taken before this device's own later commit, so it is read
-  // again before it is believed.
-  const listed = context.read;
-  const read =
-    listed === undefined || (listed.found && listed.version < local.position)
-      ? await deps.registry.read(scope)
-      : listed;
-  const classification = classifyStreamRow(read, context.hashes);
+  const lastRef = local.refs.at(-1);
+  const hint = context.read && observedRegistryHint(deps, scope, context.read);
+  let read = await readCurrentLog(deps, connectionId, scope, hint);
+  let classification = classifyStreamRow(read, context.hashes);
+  if (
+    read.found &&
+    (read.version < local.position ||
+      (read.version === local.position &&
+        lastRef?.dataHash.toLowerCase() !== read.dataHash.toLowerCase() &&
+        (lastRef?.position === local.position ||
+          classification !== "tombstoned"))) &&
+    read === hint
+  ) {
+    read = await readCurrentLog(deps, connectionId, scope);
+    classification = classifyStreamRow(read, context.hashes);
+  }
+  read = evidence.log(scope, read);
+  if (
+    classification !== "present" ||
+    !read.found ||
+    read.version !== local.position ||
+    read.dataHash.toLowerCase() !== lastRef?.dataHash.toLowerCase()
+  ) {
+    evidence.checkpoint()();
+    await logSuperseded(deps, connectionId);
+  }
+  deps = { ...deps, db: evidence.writer(deps.db) };
   const [bootstrap] = await deps.db.query<{ generation: number; base: number }>(
     "SELECT generation,base FROM bootstrap_load WHERE connection_id=?",
     [connectionId],
@@ -273,15 +328,15 @@ export async function applyLog(
     if (pending !== null)
       throw unfinishedKeyedLoad(pending, "the log is of an ended lifetime");
     // The log of an ended lifetime. A new one begins after its version.
-    if (read.version > local.position)
-      await deps.db.batch([
-        writeLogState(connectionId, {
-          position: read.version,
-          base: read.version,
-          refs: [],
-          snapshot: null,
-        }),
-      ]);
+    if (read.version <= local.position) return { applied: 0 };
+    await deps.db.batch([
+      writeLogState(connectionId, {
+        position: read.version,
+        base: read.version,
+        refs: [],
+        snapshot: null,
+      }),
+    ]);
     return { applied: 0 };
   }
 
@@ -290,12 +345,6 @@ export async function applyLog(
     connectionId,
     context.generation,
   );
-  if (
-    boundary?.first_position !== null &&
-    boundary?.first_position !== undefined &&
-    read.version < boundary.first_position
-  )
-    throw new Error("apply: log rewound before its declared boundary");
   // A registry behind this device is a rollback or a restore. The segments
   // above its position are still in storage, and this device applied them: it
   // commits them again, in order (`recommitApplied`), so the log is the one
@@ -313,7 +362,14 @@ export async function applyLog(
       read.metadataHash,
     );
     try {
-      await recommitApplied(deps, connectionId, context, local, read);
+      await recovery.recommitApplied(
+        deps,
+        connectionId,
+        context,
+        local,
+        read,
+        evidence,
+      );
       return { applied: 0 };
     } catch (error) {
       if (!(error instanceof LogDivergedError)) throw error;
@@ -366,7 +422,6 @@ export async function applyLog(
     }
   }
 
-  const lastRef = local.refs.at(-1);
   if (
     read.version === local.position &&
     lastRef?.dataHash.toLowerCase() === read.dataHash.toLowerCase() &&
@@ -408,7 +463,7 @@ export async function applyLog(
   // before goes into the log with its next publish (`log-seed.ts`). An
   // unfinished key-ordered load already passed here at its start.
   if (local.position === 0 && pending === null)
-    await seedFromRecords(deps, connectionId);
+    await recovery.seedFromRecords(deps, connectionId);
 
   const verifiedRefs = await validateDeclarationChain(
     deps,
@@ -451,23 +506,24 @@ export async function applyLog(
         `apply: the log names a different segment at position ${lastRef.position} than this device applied`,
       );
   }
-  let since = local.position;
+  const missingHead =
+    local.position > head.base &&
+    local.position <= head.position &&
+    lastRef?.position !== local.position;
+  // An older lifetime could leave only a cursor at this position. Replay the
+  // current lifetime from its snapshot and tail instead of skipping its head.
+  const since = missingHead ? head.base : local.position;
   let plan = planOpsSince(head, headRef, since);
-  let snapshot: SnapshotPointer | null = null;
-  let gap = false;
+  let snapshot: SnapshotPointer | null = missingHead ? head.snapshot : null;
+  let gap = missingHead;
   if (plan.kind === "gap") {
     if (plan.reason === "ahead_of_head")
       return rebase(
         allRefs,
         `apply: the log's newest position ${head.position} is behind this device at ${since}`,
       );
-    // A full check. Behind `base` the log no longer holds the prefix: a
-    // snapshot does, and it is installed first. Without one the log holds
-    // nothing below `base`, and the pass applies the tail alone.
     gap = true;
-    since = head.base;
-    plan = planOpsSince(head, headRef, since);
-    // Behind `base` the snapshot is installed first, then the tail: one pass.
+    plan = planOpsSince(head, headRef, head.base);
     snapshot = head.snapshot ?? null;
   }
   const tail = plan.kind === "segments" ? plan.refs : [];
@@ -627,7 +683,7 @@ export async function applyLog(
  * already in hand), verified, staged, with the position it carries.
  */
 function segmentItem(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   scope: string,
   context: Pick<LogApplyContext, "connector" | "ns" | "keyCheck">,
@@ -671,7 +727,7 @@ function segmentItem(
 
 /** One segment of the tail as a source of the keyed load. */
 function segmentSource(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   scope: string,
   context: Pick<LogApplyContext, "connector" | "ns" | "keyCheck">,
   head: Segment,
@@ -714,7 +770,7 @@ function segmentSource(
  * believed. Idempotent.
  */
 function snapshotItems(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   scope: string,
   context: Pick<LogApplyContext, "connector" | "ns" | "keyCheck">,
@@ -768,7 +824,7 @@ function snapshotItems(
  * are fetched: a reader that wants only what the log removed pays for no body.
  */
 export async function fetchSegment(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   scope: string,
   context: Pick<LogApplyContext, "connector" | "ns" | "keyCheck">,
   dataHash: string,
@@ -806,14 +862,19 @@ export async function fetchSegment(
  * snapshot) has no use for its bytes, and a record may be megabytes.
  */
 export async function fetchWireSegment(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   scope: string,
   context: Pick<LogApplyContext, "connector" | "ns" | "keyCheck">,
   dataHash: string,
   position: number,
   metadataHash?: string,
+  signal?: AbortSignal,
 ): Promise<{ segment: WireSegment; bytes: number; cipherBytes: number }> {
-  const cipher = await deps.blobs.get(`${scope}/${segmentBlobName(dataHash)}`);
+  const cipher = await deps.blobs.get(
+    `${scope}/${segmentBlobName(dataHash)}`,
+    signal,
+  );
+  signal?.throwIfAborted();
   if (cipher === null)
     throw new Error(`apply: missing log segment ${position}`);
   const verified = await verifySegment(
@@ -842,12 +903,13 @@ export async function fetchWireSegment(
     verified.segment.generation,
   );
   if (verified.segment.metadata === undefined) {
-    if (
-      boundary?.first_position !== null &&
-      boundary?.first_position !== undefined &&
-      position >= boundary.first_position
-    )
-      throw new Error("apply: undeclared successor of a declared segment");
+    const first = boundary?.first_position;
+    if (first !== null && first !== undefined) {
+      if (position < first && metadataHash !== undefined)
+        throw new Error("apply: log rewound before its declared boundary");
+      if (position >= first)
+        throw new Error("apply: undeclared successor of a declared segment");
+    }
   } else {
     // The current head is checked against the registry metadataHash. Historical
     // declarations are authenticated transitively by refs' enclosing dataHash.
@@ -893,7 +955,7 @@ const isUpsert = (op: { readonly kind: string }) =>
 
 /** One snapshot part, fetched, decrypted and verified (`deletionsOnly`: see `fetchSegment`). */
 export async function fetchSnapshotPart(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   scope: string,
   context: Pick<LogApplyContext, "connector" | "ns" | "keyCheck">,
   dataHash: string,
@@ -923,16 +985,19 @@ export async function fetchSnapshotPart(
 
 /** A snapshot part fetched, decrypted and verified, its bodies still named (see `fetchWireSegment`). */
 export async function fetchWireSnapshotPart(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   scope: string,
   context: Pick<LogApplyContext, "connector" | "ns" | "keyCheck">,
   dataHash: string,
   position: number,
   expectedDeclaration: RunStampDeclaration | undefined,
+  signal?: AbortSignal,
 ): Promise<WireSnapshotPart> {
   const cipher = await deps.blobs.get(
     `${scope}/${snapshotPartBlobName(dataHash)}`,
+    signal,
   );
+  signal?.throwIfAborted();
   if (cipher === null) throw new Error("apply: missing log snapshot part");
   const verified = await verifySnapshotPart(
     keccakOf(deps.streamCrypto),
@@ -986,7 +1051,7 @@ export async function fetchWireSnapshotPart(
  * these rows (`partial_complete_au`). A load that stops marks them failed.
  */
 async function listKeyedLoad(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   context: LogApplyContext,
   head: Segment,
@@ -1061,7 +1126,7 @@ async function listKeyedLoad(
  * all the streams the pass named, whichever batch named them last.
  */
 async function loadProgressively(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   scope: string,
   context: LogApplyContext,
@@ -1106,8 +1171,8 @@ async function loadProgressively(
  * once, and falls back to storage for a segment the prepass did not read (or
  * one a purge took).
  */
-function cipherCache(deps: LocalSyncDeps, ciphers: Spool) {
-  const through = (get: LocalSyncDeps["blobs"]["get"]): LocalSyncDeps => ({
+function cipherCache(deps: LocalReadDeps, ciphers: Spool) {
+  const through = (get: LocalReadDeps["blobs"]["get"]): LocalReadDeps => ({
     ...deps,
     blobs: { ...deps.blobs, get },
   });
@@ -1136,7 +1201,7 @@ function cipherCache(deps: LocalSyncDeps, ciphers: Spool) {
 async function loadProgressivelyWith(
   prepassEnds: { stop?: () => Promise<void> },
   ciphers: Spool,
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   scope: string,
   context: LogApplyContext,

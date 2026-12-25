@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
+import { createFileSearchCheck } from "./file-search-check.js";
 import { createMcpDataReadClient, McpDataReadError } from "./read-client.js";
 import { encodeDataBlockCursor } from "../storage/blocks/index.js";
 import { buildBinaryEnvelopeData } from "../contracts/binary.js";
 import { createScopeDeletionTracker } from "../sync/scope-deletions.js";
 import { ProtocolError } from "../errors/catalog.js";
+import type { OnDemandRequestReads } from "../api/on-demand-reads.js";
 
 const SERVER_ORIGIN = "https://personal-server.test";
+const LIVE = new AbortController().signal;
 
 function createAccount() {
   return {
@@ -142,6 +145,168 @@ describe("mcp/read-client", () => {
       client.getScopeMetadata("pdpp.oura.sleep", "grant-1"),
     ).resolves.toEqual({ scope: "pdpp.oura.sleep" });
     expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it("refuses the raw file of a stream scope loaded on demand without reading it", async () => {
+    const scope = "pdpp.oura.sleep";
+    let held = [{ scope, latestCollectedAt: "2026-10-01T00:00:00Z" }];
+    const resolve = vi.fn(async () => ({ kind: "pass" }));
+    const list = vi.fn(async () => ({ scopes: held, sources: [] }));
+    const unused = async () => {
+      throw new Error("not the port of a server that loads on demand");
+    };
+    const onDemand: OnDemandRequestReads = {
+      deadlineAt: Infinity,
+      load: unused,
+      takeTurn: unused,
+      forGrant: () => ({ resolve, list }) as never,
+      forRequest: () => onDemand,
+    };
+    const client = createMcpDataReadClient({
+      serverOrigin: SERVER_ORIGIN,
+      granteeAccount: createAccount(),
+      dataApiDeps: {
+        accountStorageMode: { owner: "fixture", read: () => "switched" },
+        storage: {} as never,
+        streamSyncRead: { resolve: unused, listScopes: unused, onDemand },
+        auth: {
+          authorizeOwner: vi.fn(),
+          authorizeBuilderList: vi.fn(),
+          authorizeBuilderRead: vi
+            .fn()
+            .mockResolvedValue({ grantId: "grant-1", builder: "0x1" }),
+        },
+        accessLogWriter: { write: vi.fn() },
+      },
+    });
+    const read = () => client.readRawScopeFile({ scope, grantId: "grant-1" });
+    await expect(read()).rejects.toMatchObject({
+      status: 409,
+      body: { error: "STREAM_VIEW_NOT_RAW" },
+    });
+    expect(resolve).not.toHaveBeenCalled();
+    // Nothing is read for a scope that has no data, which is not a conflict.
+    held = [];
+    await expect(read()).rejects.toMatchObject({ status: 404 });
+  });
+
+  describe("a read on demand that passes its pages", () => {
+    const scope = "pdpp.oura.sleep";
+    const records = Array.from({ length: 2_000 }, (_, id) => ({
+      id,
+      text: "night ".repeat(20),
+    }));
+    function setUp() {
+      let isHeld = false;
+      const resolve = vi.fn(async () => ({
+        kind: "view",
+        connector: "oura",
+        ns: "",
+        cursor: "c",
+        served: { scope, version: 4 },
+        body: new Response(
+          JSON.stringify({ scope, collectedAt: "t", data: { records } }),
+        ).body,
+      }));
+      const unused = async () => {
+        throw new Error("not the port of a server that loads on demand");
+      };
+      const onDemand = {
+        deadlineAt: Infinity,
+        load: unused,
+        takeTurn: async () => {
+          isHeld = true;
+          return () => void (isHeld = false);
+        },
+        forGrant: () => ({ resolve }),
+        forRequest: () => onDemand,
+      } as unknown as OnDemandRequestReads;
+      const report = vi.fn();
+      const log = vi.fn();
+      const client = createMcpDataReadClient({
+        serverOrigin: SERVER_ORIGIN,
+        granteeAccount: createAccount(),
+        dataApiDeps: {
+          accountStorageMode: { owner: "fixture", read: () => "switched" },
+          storage: {} as never,
+          streamSyncRead: { resolve: unused, listScopes: unused, onDemand },
+          auth: {
+            authorizeOwner: vi.fn(),
+            authorizeBuilderList: vi.fn(),
+            authorizeBuilderRead: vi
+              .fn()
+              .mockResolvedValue({ grantId: "grant-1", builder: "0x1" }),
+          },
+          accessLogWriter: { write: log },
+          readFulfillmentReporter: { report },
+        },
+      });
+      return {
+        resolve,
+        report,
+        log,
+        isHeld: () => isHeld,
+        read: (
+          extra: Partial<Parameters<typeof client.readScopeBlocks>[0]> = {},
+        ) =>
+          client.readScopeBlocks({
+            scope,
+            grantId: "grant-1",
+            maxBytes: 64 * 1024,
+            ...extra,
+          }),
+      };
+    }
+
+    it("gives the pages that reads by cursor give, from one body", async () => {
+      const { read, resolve, report, log, isHeld } = setUp();
+      const apart: unknown[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = await read({ cursor });
+        apart.push(page.blocks);
+        cursor = page.nextCursor;
+      } while (cursor);
+      expect(apart.length).toBeGreaterThan(2);
+
+      resolve.mockClear();
+      log.mockClear();
+      const together: unknown[] = [];
+      const first = await read({
+        onPage: ({ blocks }) => {
+          // All pages are of the one body that has the turn.
+          expect(isHeld()).toBe(true);
+          return together.push(blocks) > 0;
+        },
+      });
+      expect(together).toEqual(apart);
+      expect(first.blocks).toEqual(apart[0]);
+      expect(resolve).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(isHeld()).toBe(false);
+      // As before: a scope read page by page is not reported as given whole.
+      expect(report).not.toHaveBeenCalled();
+    });
+
+    it("stops where it is told to", async () => {
+      const { read } = setUp();
+      const onPage = vi.fn(() => onPage.mock.calls.length < 2);
+      await read({ onPage });
+      expect(onPage).toHaveBeenCalledTimes(2);
+    });
+
+    it("stops, logs nothing and gives its turn back when its caller leaves", async () => {
+      const { read, log, isHeld } = setUp();
+      const caller = new AbortController();
+      const onPage = vi.fn(() => {
+        setTimeout(() => caller.abort(new Error("gone")), 0);
+        return true;
+      });
+      await expect(read({ onPage, signal: caller.signal })).rejects.toThrow();
+      expect(onPage.mock.calls.length).toBeLessThan(3);
+      expect(log).not.toHaveBeenCalled();
+      expect(isHeld()).toBe(false);
+    });
   });
 
   it("preserves a projection refusal from the block manifest read", async () => {
@@ -602,6 +767,72 @@ describe("mcp/read-client", () => {
       }),
     );
   });
+
+  it.each([
+    ["ordinary", {}, 2],
+    ["hosted", { fileSearch: createFileSearchCheck(LIVE) }, 1],
+    [
+      "paid",
+      { fileSearch: createFileSearchCheck(LIVE), enforcesPayment: true },
+      2,
+    ],
+  ] as const)(
+    "authorizes consecutive %s search pages",
+    async (_kind, options, count) => {
+      const scope = "instagram.profile";
+      const collectedAt = "2026-06-05T00:00:00Z";
+      const cursor = encodeDataBlockCursor({
+        scope,
+        collectedAt,
+        blockIndex: 1,
+      });
+      const authorizeBuilderRead = vi.fn(async () => ({
+        grantId: "grant-1",
+        builder: "0x2222",
+      }));
+      const write = vi.fn();
+      const client = createMcpDataReadClient({
+        ...options,
+        serverOrigin: SERVER_ORIGIN,
+        granteeAccount: createAccount(),
+        dataApiDeps: {
+          accountStorageMode: { owner: "fixture", read: () => "unswitched" },
+          storage: {
+            findEntry: () => ({ scope, collectedAt, fileId: "file-1" }),
+            readScopeBlocks: async () => ({
+              scope,
+              collectedAt,
+              blocks: [],
+              nextCursor: cursor,
+            }),
+          } as never,
+          auth: {
+            authorizeOwner: vi.fn(),
+            authorizeBuilderList: vi.fn(),
+            authorizeBuilderRead,
+          },
+          accessLogWriter: { write },
+        },
+      });
+      const page = {
+        scope,
+        grantId: "grant-1",
+        tool: "search_personal_context",
+      };
+      await client.readScopeBlocks(page);
+      await client.readScopeBlocks({ ...page, cursor });
+      expect(authorizeBuilderRead).toHaveBeenCalledTimes(count);
+      expect(write).toHaveBeenCalledTimes(2);
+      await client.readScopeBlocks({ ...page, cursor, grantId: "grant-2" });
+      await client.readScopeBlocks({
+        ...page,
+        cursor,
+        grantId: "grant-2",
+        payment: "proof",
+      });
+      expect(authorizeBuilderRead).toHaveBeenCalledTimes(count + 2);
+    },
+  );
 
   it("does not report fulfillment for partial bounded block pages", async () => {
     const accessLogWrite = vi.fn();

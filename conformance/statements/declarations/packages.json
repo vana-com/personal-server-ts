@@ -1,0 +1,14 @@
+{
+  "feature": "packages",
+  "whatItIs": "One app credential covers several grants (a grant package), or one request is expanded into several grants.",
+  "answer": "Vana's Personal Server does not offer packages on this deployment",
+  "evidence": "A data authorization must carry exactly one `authorization_details` entry: `packages/core/src/pdpp-http/pdpp-auth.ts:1187-1197` answers any other count with `invalid_authorization_details`. That refusal alone would not show that no credential covers several grants; storage does: an access token row has one `grant_id` column (`packages/core/src/pdpp/auth-state.ts:196-209`), written only by `issueAccessToken` taking one `grantId` (`auth-state.ts:2384-2396`, insert :2418); a refresh family has one `grant_id TEXT NOT NULL` (`auth-state.ts:180-186`), created only by `createRefreshFamily(grantId)` (`auth-state.ts:2479-2486`); a refresh token belongs to one family (`auth-state.ts:187-195`). Those are the only statements inserting into either table under `packages/`. The one credential naming several grants is the lifecycle-recovery token (`packages/core/src/pdpp/lifecycle.ts:2336-2346`, `grant_ids`): a Core lifecycle credential, redeeming to a lifecycle-only token (`pdpp-auth.ts:2132`), kept in `pdpp_recovery_approvals` apart from `pdpp_access_tokens` so no read path can resolve it (`packages/core/src/pdpp/lifecycle-store.ts:90-92`). It carries no data read, so it is not a package credential.",
+  "core": "1987: the optional extended access profile defines grant packages. 1423: for a credential that a companion binding defines to cover several grants.",
+  "tests": [
+    "legacy:AS-32/package-token-result-contains-distinct-immutable-grants",
+    "legacy:AS-32/package-refresh-preserves-distinct-immutable-grants",
+    "family:AS-26/token-family-shared-credential-ending"
+  ],
+  "evidenceMethod": "declaration",
+  "status": "ready"
+}

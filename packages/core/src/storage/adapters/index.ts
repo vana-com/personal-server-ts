@@ -17,7 +17,9 @@ export {
 } from "./sdk.js";
 export {
   createVanaSyncStorageAdapter,
+  createVanaReadOnlyStorageAdapter,
   resolveVanaStorageEndpoint,
+  type StorageReadSigning,
 } from "./vana.js";
 export {
   createGoogleDriveStorageAdapter,
@@ -27,4 +29,8 @@ export {
   createSyncStorageAdapter,
   type CreateSyncStorageAdapterParams,
 } from "./factory.js";
-export { vanaBlobRequests } from "./vana-audience.js";
+export {
+  vanaBlobRequests,
+  type StorageReadAuthorizer,
+} from "./vana-audience.js";
+export { StorageReadNotSignedError } from "./vana-read-claims.js";

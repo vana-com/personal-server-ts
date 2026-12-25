@@ -147,22 +147,10 @@ describe("a compaction of large bodies writes inside the phone bridge's frame", 
   }, 60_000);
 });
 
-describe("dense compaction probes", () => {
-  it("compacts repeated updates into the same fold as replay", async () => {
+describe("dense compaction maintenance", () => {
+  it("prepares repeated updates in maintenance and installs the same fold as replay on the next save", async () => {
     const w = await world({ streams: 1, partTargetBytes: 2 * 1024 * 1024 });
     const a = await w.device("dense-updates");
-    let reads = 0;
-    const deps = {
-      ...a.deps,
-      db: { ...a.db },
-      blobs: {
-        ...a.deps.blobs,
-        get: async (key: string) => {
-          reads++;
-          return a.deps.blobs.get(key);
-        },
-      },
-    };
     const probes: number[] = [];
     for (let i = 0; i < 29; i++) {
       await a.run(
@@ -170,88 +158,39 @@ describe("dense compaction probes", () => {
         [{ stream: sName(0), id: "one", v: i, pad: 322_000 }],
         { full: false, observedAt: 2000 + i },
       );
+      const before = a.gets.length;
+      await a.sync.publishRun(`dense-${i}`);
+      expect(a.gets).toHaveLength(before);
       await a.cycle();
-      if (i === 25 || i === 27) {
-        const log = await readLogState(a.deps, CONNECTION_ID);
-        const spool = openSpool(a.db, CONNECTION_ID);
-        const keyCheck = await deriveKeyCheck(async () => new Uint8Array(32));
-        const { planCompaction } =
-          await import("../../../core/src/localdb/log-compact.js");
-        const before = reads;
-        const rejected = await planCompaction(
-          deps,
-          {
-            connectionId: CONNECTION_ID,
-            connector: CONNECTOR,
-            ns: "",
-            generation: 1,
-            keyCheck,
-            scope: LOG,
-            log,
-          },
-          spool,
-        );
-        expect(rejected).toBeNull();
-        if (reads > before) probes.push(i + 1);
-        await spool.discard();
-      }
+      if (a.gets.length > before) probes.push(i + 1);
     }
-    const log = await readLogState(a.deps, CONNECTION_ID);
-    const spool = openSpool(a.db, CONNECTION_ID);
-    const keyCheck = await deriveKeyCheck(async () => new Uint8Array(32));
-    const { planCompaction } =
-      await import("../../../core/src/localdb/log-compact.js");
-    const before = reads;
-    const plan = await planCompaction(
-      deps,
-      {
-        connectionId: CONNECTION_ID,
-        connector: CONNECTOR,
-        ns: "",
-        generation: 1,
-        keyCheck,
-        scope: LOG,
-        log,
-      },
-      spool,
-    );
-    expect(plan).not.toBeNull();
-    if (reads > before) probes.push(29);
     expect(probes).toEqual([26, 29]);
-    const parts = [];
-    for (const part of plan!.snapshot.parts) {
-      const object = plan!.objects.find((o) =>
-        o.name.endsWith(part.dataHash.slice(2)),
-      );
-      const decoded = decodeSnapshotPart(await object!.read());
-      if (decoded.kind !== "ok") throw new Error("part did not decode");
-      parts.push(decoded.part);
-    }
-    const segments = [...(await w.segments()).values()] as unknown as Segment[];
+    expect((await readLogState(a.deps, CONNECTION_ID)).base).toBe(0);
+    expect(a.puts.some((key) => key.startsWith(`${LOG}/q-`))).toBe(false);
+
+    await a.run("install", [{ stream: sName(0), id: "another" }], {
+      full: false,
+    });
+    const before = a.gets.length;
+    await a.sync.publishRun("install");
+    expect(a.gets).toHaveLength(before);
+    const segments = await w.segments();
+    const head = segments.get(30)!;
+    expect(head.base).toBe(29);
+    const parts = await w.snapshotParts(head);
     expect(parts.flatMap((part) => part.entries)).toEqual(
-      foldLog({ snapshot: [], segments }).entries,
+      foldLog({
+        snapshot: [],
+        segments: [...segments.values()].filter(
+          (s) => s.position < head.position,
+        ) as unknown as Segment[],
+      }).entries,
     );
-    await spool.discard();
   }, 120_000);
 
   it("probes a growing distinct-key tail only a handful of times", async () => {
     const w = await world({ streams: 1, partTargetBytes: 2 * 1024 * 1024 });
     const a = await w.device("distinct-probe-growth");
-    let reads = 0;
-    const deps = {
-      ...a.deps,
-      db: { ...a.db },
-      blobs: {
-        ...a.deps.blobs,
-        get: async (key: string) => {
-          reads++;
-          return a.deps.blobs.get(key);
-        },
-      },
-    };
-    const keyCheck = await deriveKeyCheck(async () => new Uint8Array(32));
-    const { planCompaction } =
-      await import("../../../core/src/localdb/log-compact.js");
     const probes: number[] = [];
     for (let i = 0; i < 100; i++) {
       await a.run(
@@ -259,37 +198,21 @@ describe("dense compaction probes", () => {
         [{ stream: sName(0), id: `k${i}`, pad: 90_000 }],
         { full: false, observedAt: 2000 + i },
       );
+      const before = a.gets.length;
+      await a.sync.publishRun(`distinct-${i}`);
+      expect(a.gets).toHaveLength(before);
       await a.cycle();
-      if (i < 25) continue;
-      const log = await readLogState(a.deps, CONNECTION_ID);
-      expect(log.refs.length).toBe(i + 1);
-      const spool = openSpool(a.db, CONNECTION_ID);
-      const before = reads;
-      const plan = await planCompaction(
-        deps,
-        {
-          connectionId: CONNECTION_ID,
-          connector: CONNECTOR,
-          ns: "",
-          generation: 1,
-          keyCheck,
-          scope: LOG,
-          log,
-        },
-        spool,
-      );
-      expect(plan).toBeNull();
-      if (reads > before) probes.push(i + 1);
-      await spool.discard();
+      if (a.gets.length > before) probes.push(i + 1);
     }
     expect(probes[0]).toBe(26);
     expect(
       probes.length,
       `probe positions: ${probes.join(", ")}`,
     ).toBeLessThanOrEqual(3);
+    expect((await readLogState(a.deps, CONNECTION_ID)).refs).toHaveLength(100);
   }, 180_000);
 
-  it("rejects a unique-key tail without spooling or publishing", async () => {
+  it("rejects a unique-key tail without publishing or retaining a snapshot", async () => {
     const w = await world({ streams: 1, partTargetBytes: 2 * 1024 * 1024 });
     const a = await w.device("dense-probe");
     for (let i = 0; i < 26; i++) {
@@ -298,31 +221,17 @@ describe("dense compaction probes", () => {
         [{ stream: sName(0), id: `k${i}`, pad: 90_000 }],
         { full: false, observedAt: 2000 + i },
       );
-      await a.cycle();
+      await a.sync.publishRun(`probe-${i}`);
     }
-    const log = await readLogState(a.deps, CONNECTION_ID);
     const before = w.innerBlobs.keys().slice().sort();
-    const spool = openSpool(a.db, CONNECTION_ID);
-    const keyCheck = await deriveKeyCheck(async () => new Uint8Array(32));
-    const { planCompaction } =
-      await import("../../../core/src/localdb/log-compact.js");
-    const result = await planCompaction(
-      a.deps,
-      {
-        connectionId: CONNECTION_ID,
-        connector: CONNECTOR,
-        ns: "",
-        generation: 1,
-        keyCheck,
-        scope: LOG,
-        log,
-      },
-      spool,
-    );
-    expect(log.refs.length).toBe(26);
-    expect(result).toBeNull();
-    expect(spool.objects()).toEqual([]);
+    await a.cycle();
+    expect(a.gets).toHaveLength(26);
     expect(w.innerBlobs.keys().slice().sort()).toEqual(before);
-    await spool.discard();
+    await a.run("after-probe", [{ stream: sName(0), id: "new" }], {
+      full: false,
+    });
+    await a.sync.publishRun("after-probe");
+    expect((await readLogState(a.deps, CONNECTION_ID)).base).toBe(0);
+    expect(a.puts.some((key) => key.startsWith(`${LOG}/q-`))).toBe(false);
   }, 120_000);
 });

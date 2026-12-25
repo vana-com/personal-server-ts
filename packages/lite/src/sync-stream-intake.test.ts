@@ -2,7 +2,10 @@ import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { endRequest } from "@opendatalabs/personal-server-ts-core/test-utils";
 import { privateKeyToAccount } from "viem/accounts";
-import { signOwnerMasterKey } from "@opendatalabs/personal-server-ts-core/keys";
+import {
+  createOwnerKeyring,
+  signOwnerMasterKey,
+} from "@opendatalabs/personal-server-ts-core/keys";
 import {
   createLocalSync,
   openLocalDb,
@@ -14,6 +17,7 @@ import {
   createMemoryStreamSyncBlobs,
   createStreamSyncKeyPorts,
   streamSyncNetwork,
+  type RawEndV1,
 } from "@opendatalabs/personal-server-ts-core/stream-sync";
 import { ServerConfigSchema } from "@opendatalabs/personal-server-ts-core/schemas";
 import { openBetterSqlite3 } from "../../server/src/localdb/better-sqlite3-driver.js";
@@ -54,6 +58,7 @@ const id = "pdpp.fixture~";
 async function fixture(
   mode: () => "unknown" | "unswitched" | "switched" = () => "switched",
   available = true,
+  streams = declaration.streams,
 ) {
   const registry = createMemoryStreamSyncRegistry(),
     blobs = createMemoryStreamSyncBlobs();
@@ -66,6 +71,7 @@ async function fixture(
     available ? openBetterSqlite3(":memory:") : null,
   );
   const config = ServerConfigSchema.parse({});
+  const artifact = { ...declaration, streams };
   const lite = await createPsLiteSyncManager({
     config,
     autoStartSync: false,
@@ -74,7 +80,7 @@ async function fixture(
     streamSyncStampClock: testStampClock(() => Date.now()),
     streamSyncRegistry: registry,
     streamSyncBlobs: blobs,
-    streamSyncDeclarations: () => declaration,
+    streamSyncDeclarations: () => artifact,
     stateStore,
     storage: createMemoryPsLiteStorage(),
     ownerSignature: signature,
@@ -105,7 +111,9 @@ async function fixture(
       ownerAddress: account.address,
       registry,
       blobs,
-      keys: createStreamSyncKeyPorts(signature),
+      keys: createStreamSyncKeyPorts(
+        createOwnerKeyring({ legacySignature: signature }),
+      ),
       signer: { signAddData: async () => "0x00" },
       logger: { info: vi.fn(), warn: vi.fn() },
       stampClock: testStampClock(() => 2000),
@@ -113,7 +121,7 @@ async function fixture(
       newOp: () => crypto.randomUUID(),
     },
     {
-      resolveArtifact: () => declaration,
+      resolveArtifact: () => artifact,
     },
   );
   return { lite, node, openDriver };
@@ -125,6 +133,47 @@ const request = (observedAt: number) => ({
   owner: { address: account.address, leaseId: null },
   observedAt,
 });
+const emptyEnd: RawEndV1 = {
+  wireDialect: "connector-end-evidence/1",
+  lastBatch: -1,
+  selectedStreams: ["items"],
+  covered: ["items"],
+  done: { status: "succeeded", recordsEmitted: 0 },
+  errors: [],
+  checkpoints: {},
+  preflightExcludedStreams: [],
+  detailCoverage: {},
+  invalidDetailCoverageStreams: [],
+  wholeStreamEvidence: [
+    {
+      stream: "items",
+      report: {
+        state_stream: "items",
+        considered: 0,
+        covered: 0,
+        required_keys: [],
+        hydrated_keys: [],
+      },
+    },
+  ],
+};
+
+async function readRecords(
+  lite: Awaited<ReturnType<typeof createPsLiteSyncManager>>,
+) {
+  const decision = await lite.streamSyncRead!.resolve({
+    scope: "pdpp.fixture.items",
+    connection: null,
+    cursor: null,
+    legacyFile: false,
+    isOwnerView: true,
+    requireComplete: true,
+  });
+  if (decision.kind !== "view")
+    throw new Error(`Expected a published stream view, got ${decision.kind}`);
+  return (await new Response(decision.body).json()).data.records;
+}
+
 async function collect(
   intake: NonNullable<
     Awaited<ReturnType<typeof createPsLiteSyncManager>>["streamSyncIntake"]
@@ -143,6 +192,173 @@ async function collect(
     endRequest({ lastBatch: 0, live: ["items"], provenFullStreams: ["items"] }),
   );
 }
+describe("verified empty full inventories", () => {
+  it("refuses a proofless empty collection and keeps the stored records", async () => {
+    const { lite } = await fixture();
+    const intake = lite.streamSyncIntake!;
+    await collect(intake, "stored", "old-item", 1000);
+    await lite.syncManager.trigger();
+
+    await intake.begin("proofless", {
+      ...request(2000),
+      selectedStreams: emptyEnd.selectedStreams,
+    });
+    expect(
+      await intake.end("proofless", { ...emptyEnd, wholeStreamEvidence: [] }),
+    ).toMatchObject({
+      result: "aborted",
+      outcome: "failed",
+      unconfirmed: true,
+      coveredStreams: [],
+      provenFullStreams: [],
+    });
+    await lite.syncManager.trigger();
+    expect(await intake.publicationStatus("proofless")).toMatchObject({
+      state: "unknown",
+      reason: "no_accepted_streams",
+      streams: [{ name: "items", state: "superseded" }],
+    });
+    expect(await readRecords(lite)).toEqual([{ id: "old-item", value: 1000 }]);
+  });
+
+  it("queues the first empty collection and lists its published zero-record stream", async () => {
+    const { lite } = await fixture();
+    const intake = lite.streamSyncIntake!;
+    await intake.begin("first-empty", {
+      ...request(1000),
+      selectedStreams: emptyEnd.selectedStreams,
+    });
+    expect(await intake.end("first-empty", emptyEnd)).toMatchObject({
+      result: "queued",
+      outcome: "succeeded",
+      coveredStreams: ["items"],
+      provenFullStreams: ["items"],
+    });
+    expect(await intake.publicationStatus("first-empty")).toMatchObject({
+      state: "pending",
+    });
+    await lite.syncManager.trigger();
+    expect(await intake.publicationStatus("first-empty")).toMatchObject({
+      state: "published",
+      streams: [{ name: "items", state: "published" }],
+    });
+    expect(await readRecords(lite)).toEqual([]);
+    expect(
+      await lite.streamSyncRead!.listScopes!({ canRead: () => true }),
+    ).toMatchObject([{ scope: "pdpp.fixture.items", records: 0 }]);
+  });
+
+  it("queues a verified empty replacement of a stored record", async () => {
+    const { lite } = await fixture();
+    const intake = lite.streamSyncIntake!;
+    await collect(intake, "stored", "old-item", 1000);
+    await lite.syncManager.trigger();
+    expect(await readRecords(lite)).toEqual([{ id: "old-item", value: 1000 }]);
+
+    await intake.begin("replace-empty", {
+      ...request(2000),
+      selectedStreams: emptyEnd.selectedStreams,
+    });
+    expect(await intake.end("replace-empty", emptyEnd)).toMatchObject({
+      result: "queued",
+      provenFullStreams: ["items"],
+    });
+    await lite.syncManager.trigger();
+    expect(await intake.publicationStatus("replace-empty")).toMatchObject({
+      state: "published",
+    });
+    expect(await readRecords(lite)).toEqual([]);
+  });
+
+  it.each([false, true])(
+    "publishes confirmed streams beside a held stream (nonempty sibling: %s)",
+    async (withNotes) => {
+      const items = declaration.streams[0]!;
+      const { lite } = await fixture(undefined, true, [
+        items,
+        { ...items, name: "held" },
+        { ...items, name: "notes" },
+      ]);
+      const intake = lite.streamSyncIntake!;
+      const covered = withNotes ? ["items", "notes"] : ["items"];
+      const selectedStreams = [...covered, "held"];
+      await intake.begin("partial-empty", {
+        ...request(1000),
+        selectedStreams,
+      });
+      if (withNotes)
+        await intake.batch("partial-empty", {
+          batch: 0,
+          records: [{ stream: "notes", data: { id: "n1" } }],
+        });
+      expect(
+        await intake.end("partial-empty", {
+          ...emptyEnd,
+          lastBatch: withNotes ? 0 : -1,
+          selectedStreams,
+          covered,
+          done: { status: "succeeded", recordsEmitted: withNotes ? 1 : 0 },
+        }),
+      ).toMatchObject({
+        result: "queued",
+        outcome: "partial",
+        coveredStreams: covered,
+        provenFullStreams: ["items"],
+        streamStatus: { items: "succeeded", held: "held" },
+      });
+      await lite.syncManager.trigger();
+      expect(await intake.publicationStatus("partial-empty")).toMatchObject({
+        streams: expect.arrayContaining(
+          covered.map((name) => ({
+            name,
+            state: "published",
+            publication: expect.any(Object),
+          })),
+        ),
+      });
+      expect(await readRecords(lite)).toEqual([]);
+      expect(
+        await lite.streamSyncRead!.listScopes!({
+          canRead: () => true,
+          includeIncomplete: withNotes,
+        }),
+      ).toMatchObject(
+        covered.map((stream) => ({
+          scope: `pdpp.fixture.${stream}`,
+          records: stream === "items" ? 0 : 1,
+        })),
+      );
+    },
+  );
+
+  it("preserves a peer's publication when an empty replacement has a stale basis", async () => {
+    const { lite, node } = await fixture();
+    const intake = lite.streamSyncIntake!;
+    await collect(intake, "stored", "old-item", 1000);
+    await lite.syncManager.trigger();
+
+    await intake.begin("stale-empty", {
+      ...request(3000),
+      selectedStreams: emptyEnd.selectedStreams,
+    });
+    // The peer's row is older than the empty collection's stamp. It would
+    // be erased if the empty collection could replace the peer's head.
+    await collect(node.intake, "peer", "peer-item", 2000);
+    await node.cycle();
+    expect(await node.intake.publicationStatus("peer")).toMatchObject({
+      state: "published",
+    });
+
+    const end = await intake.end("stale-empty", emptyEnd);
+    await lite.syncManager.trigger();
+    expect(await readRecords(lite)).toEqual([{ id: "peer-item", value: 2000 }]);
+    expect(end).toMatchObject({
+      result: "queued",
+      provenFullStreams: ["items"],
+    });
+  });
+});
+
 describe("Lite database intake", () => {
   it("uses the same model in both directions across Lite and Node", async () => {
     vi.stubGlobal(

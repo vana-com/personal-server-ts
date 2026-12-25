@@ -1,11 +1,18 @@
+import { commitLegacyScope } from "../storage/legacy-write-seal.js";
 import {
   DataFileEnvelopeSchema,
   decryptWithPassword,
-  deriveScopeKey,
   encryptWithPassword,
   type DataFileEnvelope,
   type GatewayClient,
+  type Keyring,
 } from "@opendatalabs/vana-sdk/browser";
+import {
+  openpgpReadKey,
+  openpgpWriteKey,
+  resolveDrkActive,
+  type DrkActive,
+} from "../keys/owner-keyring.js";
 import { keccak256, stringToHex } from "viem";
 import { isTombstoneRecord } from "../sync/tombstone.js";
 import { readStoredLineage } from "../lineage/lineage.js";
@@ -73,7 +80,15 @@ export interface PublishOptions {
   ownerAddress: string;
   envelope: DataFileEnvelope;
   preferredVersion: bigint;
-  masterKey: Uint8Array;
+  /** The owner's keys. Reads use every key held (blob-marker reader rule). */
+  keyring: Keyring;
+  /**
+   * Write under the DRK (framed) rather than the legacy key (unframed, as
+   * before). The host decides it from its stanza or the enclave env. True with
+   * no `keyring.drk` throws `DrkWriterConfigError`. Default false. A function
+   * is read once per publication, when its ciphertext is prepared.
+   */
+  drkActive?: DrkActive;
   storageAdapter: StorageAdapter;
   signer: Pick<ServerSigner, "signAddData"> &
     Partial<Pick<ServerSigner, "signLineageAttestation">>;
@@ -143,10 +158,11 @@ export async function publishVersion(
 ): Promise<PublicationResult> {
   const { envelope, storageAdapter } = options;
   const { scope } = envelope;
-  const password = Array.from(
-    deriveScopeKey(options.masterKey, scope),
-    (byte) => byte.toString(16).padStart(2, "0"),
-  ).join("");
+  const write = openpgpWriteKey(
+    options.keyring,
+    scope,
+    resolveDrkActive(options),
+  );
   const plaintext = new TextEncoder().encode(JSON.stringify(envelope));
   const lineage = readStoredLineage(envelope.data as Record<string, unknown>);
   function candidate(
@@ -170,7 +186,9 @@ export async function publishVersion(
     scope,
     storageAdapter,
     async prepare() {
-      const encrypted = await encryptWithPassword(plaintext, password);
+      const encrypted = write.store(
+        await encryptWithPassword(plaintext, write.password),
+      );
       return {
         encrypted,
         wanted: {
@@ -178,7 +196,8 @@ export async function publishVersion(
           lineage,
         },
         async verifyStored(bytes) {
-          const clear = await decryptWithPassword(bytes, password);
+          const read = openpgpReadKey(options.keyring, scope, bytes);
+          const clear = await decryptWithPassword(read.inner, read.password);
           const env = DataFileEnvelopeSchema.parse(
             JSON.parse(new TextDecoder().decode(clear)),
           );
@@ -210,7 +229,7 @@ export interface PreparedPublication {
 }
 export interface PreparedPublishOptions extends Omit<
   PublishOptions,
-  "envelope" | "masterKey"
+  "envelope" | "keyring" | "drkActive"
 > {
   scope: string;
   /** Called only after the initial deletion/fence check. */
@@ -243,7 +262,9 @@ export async function publishPreparedVersion(
   // One remote legacy write, alone in the seal. A refusal throws
   // `LegacyWriteRefusedError` before the remote call is made.
   const sealed = <T>(write: () => Promise<T>): Promise<T> =>
-    options.legacyWriteSeal ? options.legacyWriteSeal.commit(write) : write();
+    options.legacyWriteSeal
+      ? commitLegacyScope(options.legacyWriteSeal, scope, write)
+      : write();
   function requireFence(reason: string): PublicationFence {
     if (!fence) throw new NeedsFencedPublicationError(scope, reason);
     return fence;

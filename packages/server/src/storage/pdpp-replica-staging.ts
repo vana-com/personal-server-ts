@@ -41,10 +41,20 @@ export function createReplicaStagingStore(input: {
   owner: string;
   now?: () => number;
   assertOpen?: () => void;
+  assertSourceWriteOpen?: () => void;
 }) {
   const { db, repositoryId, owner } = input;
   const now = input.now ?? Date.now;
   db.exec(migration);
+
+  function persist<T>(write: () => T): T {
+    return db
+      .transaction(() => {
+        input.assertSourceWriteOpen?.();
+        return write();
+      })
+      .immediate();
+  }
 
   function handle(data: HandleData): StagedObject {
     const value = Object.freeze({}) as StagedObject;
@@ -81,98 +91,105 @@ export function createReplicaStagingStore(input: {
   }
 
   function begin(admission: Admission) {
-    if (admission.repositoryId !== repositoryId || admission.owner !== owner)
-      throw new Error("admission authority mismatch");
-    const objectId = randomUUID();
-    const namespaceKey = randomUUID();
-    const writer = binaryWriter(db, "staging", namespaceKey);
-    const hash = createHash("sha256");
-    let sizeBytes = 0;
-    let closed = false;
-    const staged = handle({
-      objectId,
-      admissionId: admission.admissionId,
-      repositoryId,
-      owner,
-    });
-    db.prepare(
-      `INSERT INTO pdpp_transport_staged_objects
-       (object_id,admission_id,repository_id,owner,namespace_key,created_at,state)
-       VALUES (?,?,?,?,?,?,'receiving')`,
-    ).run(
-      objectId,
-      admission.admissionId,
-      repositoryId,
-      owner,
-      namespaceKey,
-      now(),
-    );
-    return {
-      handle: staged,
-      write(bytes: Uint8Array) {
-        if (closed) throw new Error("staged object writer is closed");
-        input.assertOpen?.();
-        const next = sizeBytes + bytes.length;
-        if (!Number.isSafeInteger(next) || next > admission.payloadBytes) {
+    return persist(() => {
+      if (admission.repositoryId !== repositoryId || admission.owner !== owner)
+        throw new Error("admission authority mismatch");
+      const objectId = randomUUID();
+      const namespaceKey = randomUUID();
+      const writer = binaryWriter(db, "staging", namespaceKey);
+      const hash = createHash("sha256");
+      let sizeBytes = 0;
+      let closed = false;
+      const staged = handle({
+        objectId,
+        admissionId: admission.admissionId,
+        repositoryId,
+        owner,
+      });
+      db.prepare(
+        `INSERT INTO pdpp_transport_staged_objects
+         (object_id,admission_id,repository_id,owner,namespace_key,created_at,state)
+         VALUES (?,?,?,?,?,?,'receiving')`,
+      ).run(
+        objectId,
+        admission.admissionId,
+        repositoryId,
+        owner,
+        namespaceKey,
+        now(),
+      );
+      return {
+        handle: staged,
+        write(bytes: Uint8Array) {
+          if (closed) throw new Error("staged object writer is closed");
+          input.assertOpen?.();
+          const next = sizeBytes + bytes.length;
+          if (!Number.isSafeInteger(next) || next > admission.payloadBytes) {
+            abort(admission);
+            throw new Error("staged object exceeds admitted payload");
+          }
+          persist(() => writer.write(bytes));
+          hash.update(bytes);
+          sizeBytes = next;
+        },
+        complete() {
+          if (closed) throw new Error("staged object writer is closed");
+          input.assertOpen?.();
+          return persist(() => {
+            const written = writer.finish();
+            if (written !== sizeBytes)
+              throw new Error("staged object length mismatch");
+            const sha256 = `sha256:${hash.digest("hex")}`;
+            db.prepare(
+              `UPDATE pdpp_transport_staged_objects
+               SET state='complete',size_bytes=?,sha256=? WHERE object_id=? AND state='receiving'`,
+            ).run(sizeBytes, sha256, objectId);
+            closed = true;
+            return staged;
+          });
+        },
+        abort() {
+          if (closed) return;
+          closed = true;
           abort(admission);
-          throw new Error("staged object exceeds admitted payload");
-        }
-        db.transaction(() => writer.write(bytes))();
-        hash.update(bytes);
-        sizeBytes = next;
-      },
-      complete() {
-        if (closed) throw new Error("staged object writer is closed");
-        input.assertOpen?.();
-        const written = writer.finish();
-        if (written !== sizeBytes)
-          throw new Error("staged object length mismatch");
-        const sha256 = `sha256:${hash.digest("hex")}`;
-        db.prepare(
-          `UPDATE pdpp_transport_staged_objects
-           SET state='complete',size_bytes=?,sha256=? WHERE object_id=? AND state='receiving'`,
-        ).run(sizeBytes, sha256, objectId);
-        closed = true;
-        return staged;
-      },
-      abort() {
-        if (closed) return;
-        closed = true;
-        abort(admission);
-      },
-    };
+        },
+      };
+    });
   }
 
   function verify(staged: StagedObject, expected: ExpectedObject) {
-    const data = handles.get(staged);
-    if (!data) throw new Error("unknown staged object handle");
-    const row = rowFor(data.objectId);
-    if (
-      !row ||
-      row.state !== "complete" ||
-      row.repository_id !== repositoryId ||
-      row.owner !== owner ||
-      row.admission_id !== data.admissionId ||
-      row.size_bytes !== expected.sizeBytes ||
-      row.sha256 !== expected.sha256 ||
-      !verifyBinary(
-        db,
-        "staging",
-        row.namespace_key,
-        expected.sha256,
-        expected.sizeBytes,
+    persist(() => {
+      const data = handles.get(staged);
+      if (!data) throw new Error("unknown staged object handle");
+      const row = rowFor(data.objectId);
+      if (
+        !row ||
+        row.state !== "complete" ||
+        row.repository_id !== repositoryId ||
+        row.owner !== owner ||
+        row.admission_id !== data.admissionId ||
+        row.size_bytes !== expected.sizeBytes ||
+        row.sha256 !== expected.sha256 ||
+        !verifyBinary(
+          db,
+          "staging",
+          row.namespace_key,
+          expected.sha256,
+          expected.sizeBytes,
+        )
       )
-    )
-      throw new Error("staged object verification failed");
-    db.prepare(
-      "UPDATE pdpp_transport_staged_objects SET state='verified' WHERE object_id=? AND state='complete'",
-    ).run(data.objectId);
+        throw new Error("staged object verification failed");
+      db.prepare(
+        "UPDATE pdpp_transport_staged_objects SET state='verified' WHERE object_id=? AND state='complete'",
+      ).run(data.objectId);
+    });
   }
 
   /** Call inside the import outcome transaction; returns the internal temp key. */
   function attach(staged: StagedObject, expected: ExpectedObject): string {
     if (!db.inTransaction)
       throw new Error("staged object attach requires a transaction");
+    input.assertSourceWriteOpen?.();
     const data = handles.get(staged);
     if (!data || data.repositoryId !== repositoryId || data.owner !== owner)
       throw new Error("foreign staged object handle");
@@ -204,6 +221,7 @@ export function createReplicaStagingStore(input: {
     return row.namespace_key;
   }
 
+  // Cleanup owns its own transactions and remains available while writes are held.
   function abort(admission: Admission) {
     db.transaction(() => {
       const rows = db

@@ -14,14 +14,17 @@
  * in inputs that were never persisted alongside the approval.
  */
 
-import { randomBytes } from "node:crypto";
+import { randomHex } from "./crypto.js";
 import {
   buildConsentReview,
+  chooseDisplayValues,
   computeReviewDigest,
   normalizeClientClaims,
+  type DisplayValueShown,
   type RequesterIdentity,
 } from "./review.js";
 import { resolveCommitments } from "./commitments.js";
+import { presentedRequesterIdentity } from "./client-metadata.js";
 import {
   resolveSelection,
   type InstanceInventory,
@@ -29,6 +32,7 @@ import {
 } from "./resolve.js";
 import {
   AI_TRAINING_PURPOSE,
+  grantUsesLockedRules,
   PDPP_DATA_ACCESS_TYPE_V02,
   PDPP_DATA_ACCESS_TYPE_CANDIDATE,
   PDPP_GRANT_VERSION_CANDIDATE,
@@ -39,6 +43,7 @@ import {
   type OwnerConditions,
   type RecipientTerms,
   type SelectionRequest,
+  type StreamGrant,
 } from "./types.js";
 
 export type IssuanceFailureCode =
@@ -59,6 +64,12 @@ export type IssuanceFailureCode =
 export interface IssuanceFailure {
   code: IssuanceFailureCode;
   message: string;
+  /**
+   * A well-formed request whose required part the final selection cannot
+   * meet: a required minimum it misses, or a required stream with no eligible
+   * instance.
+   */
+  terminalRefusal?: "required_minimum_unmet";
 }
 
 export type IssuanceResult =
@@ -77,6 +88,22 @@ export interface ConsentEvidence {
   approved_at: string;
   /** The exact snapshot identity consent was given against. */
   declaration: { source_id: string; version: string; digest: string };
+  /**
+   * What final review showed per stream, as bound by review_digest: AS item
+   * 51's schema floor and AS item 28's time window. The window keeps the
+   * `since`/`until` strings exactly as the owner reviewed them, with no
+   * rounding or zone change. A stream with neither member has no entry, and
+   * an entry carries only the members its stream had.
+   */
+  streams?: {
+    name: string;
+    required_fields?: string[];
+    time_window?: {
+      type?: "date" | "date-time";
+      since?: string;
+      until?: string;
+    };
+  }[];
   client_claims?: { attributed_to: string; commitments: string[] };
   /** Recorded only for purpose codes that require it. */
   explicit_ai_training_consent?: boolean;
@@ -95,6 +122,29 @@ export interface ConsentEvidence {
    * not.
    */
   recipient_terms?: { id: string; version: string };
+  /**
+   * AS items 15 and 34: what final review showed, as bound into the digest —
+   * the requester identity and each declaration display value with its exact
+   * string and chosen language tag. Locked-rule grants only. Also records the
+   * display values of streams the owner saw on the review and then declined,
+   * which final review no longer shows (Core 7.2-13).
+   */
+  displayed?: {
+    client: RequesterIdentity;
+    display_values: DisplayValueShown[];
+  };
+  /**
+   * AS item 29: the `subject.id` this client received and how it was chosen.
+   * `pairwise` is the only kind this build assigns; an owner-chosen globally
+   * resolvable identifier (L1433) is not offered.
+   */
+  subject_identifier?: { id: string; client_id: string; kind: "pairwise" };
+  /**
+   * AS item 29: the client receives pairwise instance handles for this grant
+   * (`pdpp_pairwise_instances`). The stored grant keeps internal ids; the
+   * client's document is derived (`PdppAuthStore.clientGrantView`).
+   */
+  instance_handles?: "pairwise";
 }
 
 export interface IssueGrantInput {
@@ -117,6 +167,8 @@ export interface IssueGrantInput {
   requester: RequesterIdentity;
   /** The digest the owner actually approved. */
   approvedReviewDigest: string;
+  /** Exact earlier stream text returned to the owner by this authorization session. */
+  previousReviewDisplayValues?: readonly DisplayValueShown[];
   /**
    * Explicit affirmative consent for `purpose/ai_training`. Required only for
    * that code (§6 AI training consent); ignored otherwise.
@@ -125,11 +177,41 @@ export interface IssueGrantInput {
   /** AS-policy grant expiry. Absent means the grant never expires. */
   expiresAt?: string;
   streamDescriptions?: Record<string, string>;
+  /** The review's language priority list (AS item 34); see `BuildReviewInput`. */
+  languagePriority?: string[];
   now?: Date;
 }
 
+/**
+ * The display values of streams the owner saw on the review before choosing and
+ * then declined. The review that was approved lists those streams by name only,
+ * so text the owner relied on when declining them would otherwise be lost
+ * (Core 7.2-13: record it in retained evidence, or show it again on final review).
+ * The review before the owner's choices is the resolution without them.
+ */
+function declinedStreamDisplayValues(
+  input: IssueGrantInput,
+  approvedStreams: StreamGrant[],
+): DisplayValueShown[] {
+  if (!input.ownerChoices) return [];
+  const earlier = resolveSelection(
+    input.request,
+    input.snapshot,
+    input.inventory,
+  );
+  if (!earlier.ok) return [];
+  const approved = new Set(approvedStreams.map((stream) => stream.name));
+  return chooseDisplayValues(
+    input.snapshot,
+    earlier.streams.filter((stream) => !approved.has(stream.name)),
+    input.languagePriority ?? [],
+    input.streamDescriptions,
+    false,
+  );
+}
+
 function newGrantId(): string {
-  return `grt_${randomBytes(12).toString("hex")}`;
+  return `grt_${randomHex(12)}`;
 }
 
 /**
@@ -160,12 +242,20 @@ export function issueGrant(input: IssueGrantInput): IssuanceResult {
     const refused =
       resolution.failure.code === "minimum_not_met" ||
       resolution.failure.code === "required_stream_declined" ||
-      resolution.failure.code === "no_streams_approved";
+      resolution.failure.code === "no_streams_approved" ||
+      resolution.failure.code === "required_stream_ineligible";
     return {
       ok: false,
       failure: {
         code: refused ? "access_denied" : "resolution_failed",
         message: resolution.failure.message,
+        // A required minimum the final choices miss, or a required stream
+        // with no eligible instance, is final: the same choices cannot be
+        // approved by re-reviewing, so the session ends as a denial.
+        ...((resolution.failure.code === "minimum_not_met" ||
+          resolution.failure.code === "required_stream_ineligible") && {
+          terminalRefusal: "required_minimum_unmet" as const,
+        }),
       },
     };
   }
@@ -223,6 +313,7 @@ export function issueGrant(input: IssueGrantInput): IssuanceResult {
     requester: input.requester,
     expiresAt: input.expiresAt,
     streamDescriptions: input.streamDescriptions,
+    languagePriority: input.languagePriority,
   });
 
   if (review.review_digest !== input.approvedReviewDigest) {
@@ -238,6 +329,7 @@ export function issueGrant(input: IssueGrantInput): IssuanceResult {
 
   const isV02 = input.request.type === PDPP_DATA_ACCESS_TYPE_V02;
 
+  const presentedRequester = presentedRequesterIdentity(input.requester);
   const grant: Grant = {
     version:
       input.request.type === PDPP_DATA_ACCESS_TYPE_CANDIDATE
@@ -252,8 +344,8 @@ export function issueGrant(input: IssueGrantInput): IssuanceResult {
       client_id: input.requester.client_id,
       // §7: retained client_display is the AS-resolved identity, not raw
       // inline input. `requester.display` already went through resolution.
-      ...(input.requester.display && {
-        client_display: input.requester.display,
+      ...(presentedRequester.display && {
+        client_display: presentedRequester.display,
       }),
     },
     // Provenance comes from the accepted declaration, never from the request.
@@ -288,9 +380,37 @@ export function issueGrant(input: IssueGrantInput): IssuanceResult {
   };
 
   const normalizedClaims = normalizeClientClaims(input.request.client_claims);
+  const reviewedStreams = review.data.streams.flatMap(
+    ({ name, required_fields, time_constraint }) => {
+      const { since, until } = time_constraint ?? {};
+      // The format comes from the issued grant, not the review: a v0.2 review
+      // shows the declared format so the surface can say whose day a date is,
+      // but a v0.2 grant carries none and its retained window must not either.
+      const type = resolution.streams.find((s) => s.name === name)
+        ?.time_constraint?.type;
+      const hasWindow = since !== undefined || until !== undefined;
+      if (required_fields === undefined && !hasWindow) return [];
+      return [
+        {
+          name,
+          ...(required_fields !== undefined && {
+            required_fields: [...required_fields],
+          }),
+          ...(hasWindow && {
+            time_window: {
+              ...(type !== undefined && { type }),
+              ...(since !== undefined && { since }),
+              ...(until !== undefined && { until }),
+            },
+          }),
+        },
+      ];
+    },
+  );
   const consentEvidence: ConsentEvidence = {
     review_digest: review.review_digest,
     approved_at: now.toISOString(),
+    ...(reviewedStreams.length > 0 && { streams: reviewedStreams }),
     declaration: {
       source_id: input.snapshot.source_id,
       version: input.snapshot.version,
@@ -306,9 +426,56 @@ export function issueGrant(input: IssueGrantInput): IssuanceResult {
       explicit_ai_training_consent: true,
     }),
     recipient_terms: commitments.evidence,
+    ...(review.display_values && {
+      displayed: {
+        client: presentedRequester,
+        display_values: [
+          ...review.display_values,
+          ...(input.previousReviewDisplayValues === undefined
+            ? declinedStreamDisplayValues(input, resolution.streams)
+            : input.previousReviewDisplayValues.filter(
+                (value) =>
+                  !review.display_values?.some(({ id }) => id === value.id),
+              )),
+        ],
+      },
+    }),
   };
 
   return { ok: true, grant, consentEvidence };
+}
+
+/**
+ * AS item 29 / spec-core L1427-L1435: give a locked-rule grant the client's
+ * pairwise `subject.id`, and record it in consent evidence.
+ *
+ * Applied after issuance validation, once the caller has the durable
+ * assignment (`PdppAuthStore.pairwiseSubjectId`). The internal subject stays
+ * the stored grant's `subjectId` and the introspection `subject_id`, which go
+ * only to the RS. v0.2 and pre-lock grants are returned unchanged: their
+ * revisions define `subject.id` as the subject identifier itself.
+ */
+export function withPairwiseSubject(
+  issued: { grant: Grant; consentEvidence: ConsentEvidence },
+  pairwiseId: string,
+): { grant: Grant; consentEvidence: ConsentEvidence } {
+  // Every newly issued grant gets the pairwise `subject.id` (review F8: no
+  // new grant carries the internal subject, which on a PS is the owner's
+  // wallet address). Pairwise instance handles are a locked-rule (v0.1.0)
+  // requirement; the private v0.2 revision keeps stored instance ids.
+  const locked = grantUsesLockedRules(issued.grant);
+  return {
+    grant: { ...issued.grant, subject: { id: pairwiseId } },
+    consentEvidence: {
+      ...issued.consentEvidence,
+      subject_identifier: {
+        id: pairwiseId,
+        client_id: issued.grant.client.client_id,
+        kind: "pairwise",
+      },
+      ...(locked && { instance_handles: "pairwise" as const }),
+    },
+  };
 }
 
 /** Re-export so callers get the digest helper from the issuance seam. */

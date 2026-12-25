@@ -9,7 +9,7 @@ import {
   DerivativeSourceNotGrantedError,
   ProtocolError,
 } from "../errors/catalog.js";
-import { resolveReadDeletion } from "../api/index.js";
+import { resolveReadDeletion, type ReadDeletionEntry } from "../api/index.js";
 import {
   LOCAL_SCOPE_SCAN_PAGE,
   readStoredLineage,
@@ -19,16 +19,23 @@ import {
   LegacyWriteRefusedError,
   legacyWriteRefusedErrorFor,
 } from "../api/legacy-write-gate.js";
-import { ingestDataContract } from "../contracts/data.js";
+import {
+  ingestDataContract,
+  VersionSlotTakenError,
+} from "../contracts/data.js";
 import { isBinaryEnvelope } from "../contracts/binary.js";
 import { assertDerivedScopeNaming } from "../lineage/lineage.js";
 import type { StoredLineage } from "../lineage/lineage.js";
 import { computeDataPointId } from "../sync/data-point-id.js";
-import type { ScopeDeletionTracker } from "../sync/scope-deletions.js";
+import {
+  isEntryCoveredByTombstone,
+  type ScopeDeletionTracker,
+} from "../sync/scope-deletions.js";
 import type {
   DataStoragePort,
   RuntimeAvailabilityPort,
 } from "../ports/index.js";
+import type { IndexEntry } from "../storage/index/types.js";
 import {
   verifyDataWritePolicy,
   type DataWritePolicyPorts,
@@ -84,8 +91,7 @@ export interface QuestionComputeDeps {
   scopeDeletions?: ScopeDeletionTracker;
   /**
    * When present, a builder-registered question re-checks its write grant
-   * before every compute (revoked / expired / scope no longer covered =>
-   * failed, no inference call). Owner registrations skip the check.
+   * before inference and again before ingest. Owner registrations skip it.
    */
   writePolicyPorts?: DataWritePolicyPorts;
   /**
@@ -320,10 +326,9 @@ export function collectedAtStamp(
   now: () => Date,
   isTaken: (collectedAt: string) => boolean,
 ): string {
-  const base = now();
-  base.setUTCMilliseconds(0);
+  const baseMs = Math.floor(now().getTime() / 1000) * 1000;
   for (let bump = 0; bump < 60; bump += 1) {
-    const candidate = new Date(base.getTime() + bump * 1000)
+    const candidate = new Date(baseMs + bump * 1000)
       .toISOString()
       .replace(/\.\d{3}Z$/, "Z");
     if (!isTaken(candidate)) return candidate;
@@ -415,30 +420,57 @@ async function assertNoLineageCycle(
   }
 }
 
-async function loadSource(
+async function assertSourceNotDeleted(
   deps: QuestionComputeDeps,
   scope: string,
-): Promise<{ source: PromptSource; lineageSources: string[] }> {
-  const entry = deps.storage.findEntry({ scope });
-  // The same deletion gate a read applies: a tombstoned scope is refused
-  // (410 on the read path) whether or not a stale local copy remains.
-  const deletion = await resolveReadDeletion(
-    { scopeDeletions: deps.scopeDeletions, serverOwner: deps.serverOwner },
-    scope,
-    entry,
-  );
-  if (deletion) {
+  entry: ReadDeletionEntry | undefined,
+): Promise<void> {
+  const deletion = await resolveReadDeletion(deps, scope, entry);
+  // A re-add makes the scope live again, but does not restore the old data
+  // this run may have read before the tombstone.
+  const tombstone = deps.scopeDeletions?.deletionHistory?.get(scope);
+  if (
+    deletion ||
+    (entry && tombstone && isEntryCoveredByTombstone(entry, tombstone))
+  ) {
     throw new ComputeFailure(
       `source scope ${scope} is deleted`,
       "source_missing",
     );
   }
+}
+
+interface LoadedSource {
+  source: PromptSource;
+  entryId: number;
+  lineageSources: string[];
+}
+
+function originalSourceEntry(deps: QuestionComputeDeps, loaded: LoadedSource) {
+  const { scope, collectedAt } = loaded.source;
+  const entry = deps.storage.findEntry({ scope, at: collectedAt });
+  if (entry?.id !== loaded.entryId || entry.collectedAt !== collectedAt) {
+    throw new ComputeFailure(
+      `source scope ${scope} no longer has the data used for inference`,
+      "source_missing",
+    );
+  }
+  return entry;
+}
+
+async function loadSource(
+  deps: QuestionComputeDeps,
+  scope: string,
+): Promise<LoadedSource> {
+  const entry = deps.storage.findEntry({ scope });
+  await assertSourceNotDeleted(deps, scope, entry);
   if (!entry) {
     throw new ComputeFailure(
       `source scope ${scope} has no local data`,
       "source_missing",
     );
   }
+  const entryId = entry.id;
   let envelope;
   try {
     envelope = await deps.storage.readEnvelope(scope, entry.collectedAt);
@@ -462,6 +494,7 @@ async function loadSource(
     maxChars: deps.maxSourceChars,
   });
   return {
+    entryId,
     source: {
       scope,
       collectedAt: entry.collectedAt,
@@ -485,8 +518,9 @@ async function loadSource(
 async function assertGrantStillValid(
   deps: QuestionComputeDeps,
   registration: QuestionRegistration,
-): Promise<void> {
-  if (registration.registeredBy.kind !== "builder") return;
+  phase: "before-inference" | "before-ingest",
+): Promise<string | undefined> {
+  if (registration.registeredBy.kind !== "builder") return undefined;
   if (!deps.writePolicyPorts) {
     throw new ComputeFailure("builder grant verification is not configured");
   }
@@ -509,7 +543,15 @@ async function assertGrantStillValid(
         ports,
       ),
     (err) => !(err instanceof ProtocolError),
-  );
+  ).catch((err: unknown) => {
+    if (phase === "before-ingest" && !(err instanceof ProtocolError)) {
+      throw new ComputeFailure(
+        "builder grant verification is temporarily unavailable",
+        "inference_unavailable",
+      );
+    }
+    throw err;
+  });
   const uncovered = uncoveredSourceScopes(
     registration.sourceScopes,
     grant.scopes ?? [],
@@ -517,6 +559,7 @@ async function assertGrantStillValid(
   if (uncovered.length > 0) {
     throw new DerivativeSourceNotGrantedError({ scopes: uncovered });
   }
+  return grant.grantVersion;
 }
 
 /**
@@ -535,12 +578,25 @@ export async function computeQuestion(
   const registration = await deps.store.get(questionId);
   if (!registration) return { status: "skipped", reason: "unknown-question" };
 
+  let writtenEntry: IndexEntry | undefined;
+  async function discardAnswer(): Promise<ComputeOutcome> {
+    if (writtenEntry) {
+      const { scope, collectedAt, id, path } = writtenEntry;
+      await deps.storage.deleteVersion(scope, collectedAt, { id, path });
+    }
+    return { status: "skipped", reason: "unknown-question" };
+  }
+
   try {
     if (!deps.serverOwner) {
       throw new ComputeFailure("server owner is not configured");
     }
     const serverOwner = deps.serverOwner;
-    await assertGrantStillValid(deps, registration);
+    const grantVersion = await assertGrantStillValid(
+      deps,
+      registration,
+      "before-inference",
+    );
     // Defense in depth: the rule was checked at registration; a registration
     // row edited by hand must still not produce a leaking derivative.
     assertDerivedScopeNaming(
@@ -556,13 +612,14 @@ export async function computeQuestion(
       throw legacyWriteRefusedErrorFor(sealVerdict);
     }
 
-    const sources: PromptSource[] = [];
+    const loadedSources: LoadedSource[] = [];
     const sourceLineage = new Map<string, readonly string[]>();
     for (const scope of registration.sourceScopes) {
       const loaded = await loadSource(deps, scope);
-      sources.push(loaded.source);
+      loadedSources.push(loaded);
       sourceLineage.set(scope, loaded.lineageSources);
     }
+    const sources = loadedSources.map(({ source }) => source);
     await assertNoLineageCycle(deps, registration, serverOwner, sourceLineage);
     const messages = buildQuestionMessages({
       question: registration.question,
@@ -604,45 +661,91 @@ export async function computeQuestion(
       sources: lineageIds,
       writtenAt: computedAt,
     };
-    // `findEntry({ at })` may answer the closest version, so compare exactly.
-    const collectedAt = collectedAtStamp(
-      now,
-      (candidate) =>
-        deps.storage.findEntry({
-          scope: registration.derivedScope,
-          at: candidate,
-        })?.collectedAt === candidate,
-    );
-    const written = await ingestDataContract({
-      storage: deps.storage,
-      scopeParam: registration.derivedScope,
-      body: record,
-      collectedAt,
-      status: deps.syncManager ? "syncing" : "stored",
-      lineage,
-      afterTombstoneVersion: await tombstoneMarker(
+    let publishAt: Date | undefined;
+    const occupied = new Set<string>();
+    let collectedAt: string;
+    for (;;) {
+      const afterTombstoneVersion = await tombstoneMarker(
         deps.scopeDeletions,
         registration.derivedScope,
-      ),
-    });
-    if (!written.ok) {
-      throw new ComputeFailure(
-        `derived record rejected: ${written.body.error}`,
       );
+      const currentGrantVersion = await assertGrantStillValid(
+        deps,
+        registration,
+        "before-ingest",
+      );
+      if (currentGrantVersion !== grantVersion) {
+        throw new ComputeFailure(
+          "builder grant changed during compute",
+          "grant_invalid",
+        );
+      }
+      for (const loaded of loadedSources) {
+        await assertSourceNotDeleted(
+          deps,
+          loaded.source.scope,
+          originalSourceEntry(deps, loaded),
+        );
+      }
+      const current = await deps.store.get(questionId);
+      if (current?.generation !== registration.generation) {
+        return { status: "skipped", reason: "unknown-question" };
+      }
+      const timestampAnchor = (publishAt ??= now());
+      for (const loaded of loadedSources) originalSourceEntry(deps, loaded);
+      collectedAt = collectedAtStamp(
+        () => timestampAnchor,
+        (candidate) =>
+          occupied.has(candidate) ||
+          deps.storage.findEntry({
+            scope: registration.derivedScope,
+            at: candidate,
+          })?.collectedAt === candidate,
+      );
+      try {
+        const written = await ingestDataContract({
+          storage: deps.storage,
+          scopeParam: registration.derivedScope,
+          body: record,
+          collectedAt,
+          status: deps.syncManager ? "syncing" : "stored",
+          lineage,
+          afterTombstoneVersion,
+          precondition: { kind: "slot-empty" },
+        });
+        if (!written.ok) {
+          throw new ComputeFailure(
+            `derived record rejected: ${written.body.error}`,
+          );
+        }
+        writtenEntry =
+          "indexedEntry" in written ? written.indexedEntry : undefined;
+        break;
+      } catch (err) {
+        if (!(err instanceof VersionSlotTakenError)) throw err;
+        occupied.add(collectedAt);
+      }
     }
-    const entry = deps.storage.findEntry({
-      scope: registration.derivedScope,
-      at: collectedAt,
-    });
-    const updated = await deps.store.update(questionId, {
-      status: "ready",
-      error: null,
-      errorCode: null,
-      updatedAt: computedAt,
-      lastComputedAt: computedAt,
-      derivedVersion: entry?.version ?? null,
-      derivedCollectedAt: collectedAt,
-    });
+    const entry =
+      writtenEntry ??
+      deps.storage.findEntry({
+        scope: registration.derivedScope,
+        at: collectedAt,
+      });
+    const updated = await deps.store.update(
+      questionId,
+      {
+        status: "ready",
+        error: null,
+        errorCode: null,
+        updatedAt: computedAt,
+        lastComputedAt: computedAt,
+        derivedVersion: entry?.version ?? null,
+        derivedCollectedAt: collectedAt,
+      },
+      registration.generation,
+    );
+    if (!updated) return discardAnswer();
     if (deps.syncManager?.notifyNewData) {
       deps.syncManager.notifyNewData();
     } else if (deps.syncManager?.trigger) {
@@ -677,30 +780,31 @@ export async function computeQuestion(
     );
     return {
       status: "ready",
-      registration: updated ?? { ...registration, status: "ready" },
+      registration: updated,
     };
   } catch (err) {
+    if (
+      writtenEntry &&
+      (await deps.store.get(questionId))?.generation !== registration.generation
+    ) {
+      return discardAnswer();
+    }
     const error = shortError(err);
     const errorCode = classifyComputeError(err);
     const at = now().toISOString();
-    const updated = await deps.store.update(questionId, {
-      status: "failed",
-      error,
-      errorCode,
-      updatedAt: at,
-    });
+    const updated = await deps.store.update(
+      questionId,
+      { status: "failed", error, errorCode, updatedAt: at },
+      registration.generation,
+    );
+    if (!updated) return discardAnswer();
     deps.logger?.warn?.(
       { questionId, derivedScope: registration.derivedScope, error },
       "Derivative question compute failed",
     );
     return {
       status: "failed",
-      registration: updated ?? {
-        ...registration,
-        status: "failed",
-        error,
-        errorCode,
-      },
+      registration: updated,
       error,
     };
   }

@@ -1,4 +1,10 @@
-import type { LocalSyncDeps } from "./deps.js";
+import type { ConnectionQueue, LocalReadDeps } from "./deps.js";
+
+const parentQueues = new WeakMap<ConnectionQueue, ConnectionQueue>();
+
+export function rootConnectionQueue(queue: ConnectionQueue): ConnectionQueue {
+  return parentQueues.get(queue) ?? queue;
+}
 
 /**
  * Deps for work that already holds `connectionId`'s queue slot. The queue is
@@ -6,15 +12,14 @@ import type { LocalSyncDeps } from "./deps.js";
  * `purgeConnection`) would wait for the holder, which is its own caller. Here
  * that connection's operations run inline; other connections still queue.
  */
-export function insideQueue(
-  deps: LocalSyncDeps,
+export function insideQueue<Deps extends LocalReadDeps>(
+  deps: Deps,
   connectionId: string,
-): LocalSyncDeps {
-  return {
-    ...deps,
-    queue: {
-      run: (id, kind, operation) =>
-        id === connectionId ? operation() : deps.queue.run(id, kind, operation),
-    },
+): Deps {
+  const queue: ConnectionQueue = {
+    run: (id, kind, operation) =>
+      id === connectionId ? operation() : deps.queue.run(id, kind, operation),
   };
+  parentQueues.set(queue, rootConnectionQueue(deps.queue));
+  return { ...deps, queue };
 }

@@ -1,4 +1,5 @@
-import { applyConnection, type ApplyOutcome } from "./apply.js";
+import { applyConnection } from "./device-apply.js";
+import type { ApplyOutcome } from "./apply.js";
 import {
   bootstrapConnections,
   connectionsWithStreams,
@@ -7,11 +8,13 @@ import {
   type OwnerRows,
 } from "./bootstrap.js";
 import type { ConnectionRow, LocalSyncDeps } from "./deps.js";
-import { publishLog } from "./log-publish.js";
+import { publishLog, type CheckPublicationFence } from "./log-publish.js";
 import type { AttemptFailures } from "./partial-load.js";
-import type { PublishResult } from "./publish.js";
+import { leavesUnconfirmed, type PublishResult } from "./publish.js";
+import { startBackgroundPhase } from "./save-work-admission.js";
 import { insideQueue } from "./slot.js";
 import { captureDeleteEpochs } from "./delete-epoch.js";
+import { failureKind, type FailedUpload } from "./failed-uploads.js";
 import { UpdateRequiredError } from "./update-required.js";
 
 export interface CycleReport {
@@ -20,6 +23,8 @@ export interface CycleReport {
     readonly published: readonly PublishResult[];
     /** Set when this connection's pass threw; other connections still ran. */
     readonly error: string | null;
+    /** Set beside an `error` whose kind is known (`failureKind`). */
+    readonly failure?: ReturnType<typeof failureKind>;
     /**
      * Set when the connection's log is in a format this build cannot read:
      * this pass stopped at that refusal. Any acknowledged early publication
@@ -43,6 +48,8 @@ export interface CycleReport {
    * scoped caller whose connections settled in the early publish.
    */
   readonly cycleError?: string;
+  /** Sources whose data this cycle did not upload (`failedUploads`); absent when none. */
+  readonly failedUploads?: readonly FailedUpload[];
 }
 
 /** A stream a load of the connection stopped on, and why (`failureCode`). */
@@ -149,6 +156,7 @@ function failedBootstraps(
 ): CycleReport["connections"] {
   return [...failures].map(([connectionId, cause]) => {
     const error = errorMessage(cause);
+    const failure = failureKind(cause);
     deps.logger.warn(
       { connectionId, error },
       "Stream sync cycle failed for a connection",
@@ -157,6 +165,7 @@ function failedBootstraps(
       connectionId,
       published: early.get(connectionId)?.published ?? [],
       error,
+      ...(failure ? { failure } : {}),
     };
   });
 }
@@ -324,6 +333,36 @@ function errorMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
+/** Publish just the saved connection. Repair its own control or log if needed. */
+export async function runPublishConnection(
+  deps: LocalSyncDeps,
+  connectionId: string,
+  assertLive: CheckPublicationFence,
+): Promise<CycleReport> {
+  const published = await publishLog(deps, connectionId, assertLive);
+  if (published.some(({ outcome }) => outcome === "pending"))
+    return { connections: [{ connectionId, published, error: null }] };
+  // A purge can leave no work to report. Recheck before crediting a noop
+  // or letting the repair try to publish whatever this connection holds now.
+  await assertLive();
+  const confirmed = published.filter(
+    ({ outcome }) => !leavesUnconfirmed(outcome),
+  );
+  if (confirmed.length === published.length)
+    return { connections: [{ connectionId, published, error: null }] };
+  // Keep receipts already earned. The repair decides what was still owed.
+  const repaired = await syncConnection(
+    deps,
+    connectionId,
+    { published: confirmed, error: null },
+    undefined,
+    undefined,
+    assertLive,
+  );
+  await assertLive();
+  return { connections: [repaired] };
+}
+
 /** The connections the early publish takes: known active, and new with streams. */
 interface EarlyCandidates {
   readonly active: readonly ConnectionRow[];
@@ -375,7 +414,10 @@ async function publishEarly(
   await Promise.all([
     ...active.map(async ({ connectionId }) => {
       try {
-        const published = await publishLog(deps, connectionId);
+        const published = await startBackgroundPhase(
+          deps.admitBackgroundPhase,
+          () => publishLog(deps, connectionId),
+        );
         early.set(connectionId, { published, error: null });
       } catch (cause) {
         early.set(connectionId, { published: [], error: cause });
@@ -388,7 +430,10 @@ async function publishEarly(
     // cycle's own pass below publishes it, so a deferral is not reported here.
     ...fresh.map(async ({ connectionId }) => {
       try {
-        const published = await publishLog(deps, connectionId);
+        const published = await startBackgroundPhase(
+          deps.admitBackgroundPhase,
+          () => publishLog(deps, connectionId),
+        );
         early.set(connectionId, {
           published: published.filter((r) => r.outcome !== "deferred"),
           error: null,
@@ -419,9 +464,11 @@ export async function syncConnection(
   /** The cycle's listing of the owner's rows, taken before this call. */
   listed?: OwnerRows,
   onApply?: (outcome: ApplyOutcome) => void,
+  assertLive?: CheckPublicationFence,
 ): Promise<CycleReport["connections"][number]> {
   let published: readonly PublishResult[] = early?.published ?? [];
   let error: string | null = null;
+  let failure: ReturnType<typeof failureKind>;
   let status: "update_required" | "degraded" | undefined;
   let failedStreams: readonly FailedStream[] = [];
   try {
@@ -430,13 +477,16 @@ export async function syncConnection(
     const marked: AttemptFailures = new Map();
     let outcome: ApplyOutcome;
     try {
-      outcome = await deps.queue.run(connectionId, "publish", () =>
-        applyConnection(
-          insideQueue({ ...deps, attemptFailures: marked }, connectionId),
-          connectionId,
-          listed,
-          listed?.find((row) => row.scope === connectionId)?.read,
-        ),
+      outcome = await startBackgroundPhase(deps.admitBackgroundPhase, () =>
+        deps.queue.run(connectionId, "publish", async () => {
+          if (assertLive) await assertLive();
+          return applyConnection(
+            insideQueue({ ...deps, attemptFailures: marked }, connectionId),
+            connectionId,
+            listed,
+            listed?.find((row) => row.scope === connectionId)?.read,
+          );
+        }),
       );
     } catch (cause) {
       // Only an apply that threw has a failed load to report; an update that
@@ -455,10 +505,15 @@ export async function syncConnection(
     // route fails it (`RegistryBatchRouteMissingError`): nothing is published
     // until it has one. What apply left to publish goes after what the early
     // publish already sent.
-    const through = await publishLog(deps, connectionId);
+    // Apply released its slot. Admit this new publish before it can acquire
+    // a turn, then let the registered publication finish its own turns.
+    const through = await startBackgroundPhase(deps.admitBackgroundPhase, () =>
+      publishLog(deps, connectionId, assertLive),
+    );
     published = [...published, ...through];
   } catch (cause) {
     error = errorMessage(cause);
+    failure = failureKind(cause);
     if (cause instanceof UpdateRequiredError) status = "update_required";
     // The timer and `/sync/trigger` drop the report. A connection whose
     // publish keeps failing would otherwise stay unpublished with no trace:
@@ -476,6 +531,7 @@ export async function syncConnection(
     connectionId,
     published,
     error,
+    ...(failure ? { failure } : {}),
     ...(status ? { status } : {}),
     ...(failedStreams.length > 0 ? { failedStreams } : {}),
   };

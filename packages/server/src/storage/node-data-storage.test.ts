@@ -12,6 +12,10 @@ import type { DataStoragePort } from "@opendatalabs/personal-server-ts-core/port
 import { buildDataFilePath } from "@opendatalabs/personal-server-ts-core/storage/hierarchy";
 import { buildDataBlocks } from "@opendatalabs/personal-server-ts-core/storage/blocks/build";
 import {
+  ingestDataContract,
+  VersionSlotTakenError,
+} from "@opendatalabs/personal-server-ts-core/contracts";
+import {
   HOLD_FOR_TESTS,
   openLegacyWriteSealForTests,
 } from "@opendatalabs/personal-server-ts-core/test-utils";
@@ -772,6 +776,29 @@ describe("createNodeDataStorage.writeEnvelopeAndIndex", () => {
   afterEach(async () => {
     index.close();
     await rm(root, { recursive: true, force: true });
+  });
+
+  it("rejects a second append to an occupied slot before changing the file", async () => {
+    const collectedAt = "2026-10-11T00:00:00Z";
+    const append = (value: string) =>
+      ingestDataContract({
+        storage,
+        scopeParam: scope,
+        collectedAt,
+        body: { value },
+        status: "stored",
+        precondition: { kind: "slot-empty" },
+      });
+    expect(await append("first")).toMatchObject({ ok: true });
+    const original = storage.findEntry({ scope });
+
+    await expect(append("second")).rejects.toBeInstanceOf(
+      VersionSlotTakenError,
+    );
+    expect(storage.findEntry({ scope })).toEqual(original);
+    expect((await storage.readEnvelope(scope, collectedAt)).data).toEqual({
+      value: "first",
+    });
   });
 
   it("writes the file and its row together and returns the row", async () => {

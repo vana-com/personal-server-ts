@@ -1,3 +1,6 @@
+import { runRowsEvidenceTrigger } from "./run-record-evidence.js";
+import { checkpointClearedTrigger } from "./cursor.js";
+import { LOG_APPLY_JOURNAL_SCHEMA } from "./log-apply-journal.js";
 /** The statement every view trigger runs: add one to the connection's counter. */
 const bumpView = (row: "NEW" | "OLD") =>
   `INSERT OR REPLACE INTO view_versions(connection_id, version) VALUES (${row}.connection_id, COALESCE((SELECT version FROM view_versions WHERE connection_id = ${row}.connection_id), 0) + 1);`;
@@ -51,6 +54,29 @@ END`,
   `CREATE TRIGGER view_records_ad AFTER DELETE ON records BEGIN
   ${bumpView("OLD")}
 END`,
+];
+
+/**
+ * The blob ids each staged row names (`blobNamesIn`), written by run intake in
+ * the same batch as the `run_rows` row, so a blob upload finds the rows that
+ * name it with one index seek instead of reading and parsing every staged body.
+ * Names are computed in code because the floor has no JSON functions. A delete
+ * trigger drops them with their row; intake clears a key's earlier names when
+ * it replaces the row. Runs already staged when this migration ran have no
+ * names: `run_blob_names_unindexed` lists them so an upload searches their
+ * rows the slow way.
+ */
+const RUN_BLOB_NAMES_SCHEMA = [
+  `CREATE TABLE run_blob_names (
+    run_id TEXT NOT NULL, stream TEXT NOT NULL, pk_hash TEXT NOT NULL, blob_id TEXT NOT NULL,
+    PRIMARY KEY (run_id, stream, pk_hash, blob_id)) WITHOUT ROWID`,
+  `CREATE INDEX run_blob_names_by_blob ON run_blob_names(run_id, blob_id)`,
+  `CREATE TRIGGER run_rows_blob_names_ad AFTER DELETE ON run_rows BEGIN
+  DELETE FROM run_blob_names
+  WHERE run_id = OLD.run_id AND stream = OLD.stream AND pk_hash = OLD.pk_hash;
+END`,
+  `CREATE TABLE run_blob_names_unindexed (run_id TEXT NOT NULL PRIMARY KEY) WITHOUT ROWID`,
+  `INSERT INTO run_blob_names_unindexed(run_id) SELECT DISTINCT run_id FROM run_rows`,
 ];
 
 /**
@@ -599,14 +625,7 @@ END`,
       PRIMARY KEY(run_id,stream,pk_hash)) WITHOUT ROWID`,
     // AFTER INSERT sees each accepted event, including REPLACE of a final row.
     // It shares the intake transaction, key checks and last-batch replay guard.
-    `CREATE TRIGGER run_rows_evidence AFTER INSERT ON run_rows WHEN NEW.pk_values IS NOT NULL
-      BEGIN
-        INSERT OR REPLACE INTO run_record_evidence(run_id,stream,pk_hash,pk_values,ever_deleted,upsert_events,delete_events)
-        VALUES(NEW.run_id,NEW.stream,NEW.pk_hash,NEW.pk_values,
-          MAX(NEW.op='delete',COALESCE((SELECT ever_deleted FROM run_record_evidence WHERE run_id=NEW.run_id AND stream=NEW.stream AND pk_hash=NEW.pk_hash),0)),
-          (NEW.op='upsert')+COALESCE((SELECT upsert_events FROM run_record_evidence WHERE run_id=NEW.run_id AND stream=NEW.stream AND pk_hash=NEW.pk_hash),0),
-          (NEW.op='delete')+COALESCE((SELECT delete_events FROM run_record_evidence WHERE run_id=NEW.run_id AND stream=NEW.stream AND pk_hash=NEW.pk_hash),0));
-      END`,
+    runRowsEvidenceTrigger(),
   ],
   [`ALTER TABLE runs ADD COLUMN raw_end TEXT`],
   [
@@ -671,11 +690,7 @@ END`,
     // Every path that drops the local checkpoint (a discarded or fenced run, a
     // purge, a deleted connection) drops the cursors with it, so none of them
     // can publish a cursor the device no longer resumes from.
-    `CREATE TRIGGER connections_checkpoint_cleared AFTER UPDATE OF checkpoint ON connections
-WHEN NEW.checkpoint IS NULL BEGIN
-  UPDATE stream_state SET cursor_unpublished = NULL, cursor_seq = NULL, cursor_children = NULL, cursor_version = NULL, cursor_applied = NULL
-  WHERE connection_id = NEW.connection_id;
-END`,
+    checkpointClearedTrigger(),
   ],
   [
     // Counts the writes of `cursor_unpublished`, never reset. A run end can
@@ -816,4 +831,36 @@ END`,
     `ALTER TABLE log_keyed_pending ADD COLUMN delete_connector TEXT`,
     `ALTER TABLE log_keyed_pending ADD COLUMN delete_epoch INTEGER`,
   ],
+  [`ALTER TABLE run_streams ADD COLUMN publication_attempt TEXT`],
+  [
+    `ALTER TABLE run_streams ADD COLUMN publication_attempt_outcome TEXT
+      CHECK (publication_attempt_outcome IN ('published','purged'))`,
+    `CREATE INDEX interrupted_publications_pending ON run_streams(run_id)
+      WHERE publication_attempt IS NOT NULL AND publication_attempt_outcome IS NULL`,
+  ],
+  LOG_APPLY_JOURNAL_SCHEMA,
+  RUN_BLOB_NAMES_SCHEMA,
+  [
+    // The heads this device commits for itself while cloud sync is off
+    // (`local-heads.ts`). For readers only: the publisher, the apply and the
+    // intake never read them, so what they stand for stays unpublished work.
+    // A local head is part of the view, so writing one bumps it.
+    `CREATE TABLE local_heads (
+  connection_id TEXT NOT NULL, stream TEXT NOT NULL,
+  version INTEGER NOT NULL, generation INTEGER NOT NULL,
+  data_hash TEXT NOT NULL, head_blob TEXT NOT NULL,
+  observed_at INTEGER NOT NULL, complete INTEGER NOT NULL,
+  PRIMARY KEY (connection_id, stream)) WITHOUT ROWID`,
+    // `INSERT OR REPLACE` fires no delete trigger (recursive triggers are
+    // off); the writer skips a head it already holds.
+    `CREATE TRIGGER view_local_heads_ai AFTER INSERT ON local_heads BEGIN
+  ${bumpView("NEW")}
+END`,
+    `CREATE TRIGGER view_local_heads_ad AFTER DELETE ON local_heads BEGIN
+  ${bumpView("OLD")}
+END`,
+  ],
 ];
+
+export const LOG_APPLY_JOURNAL_VERSION =
+  MIGRATIONS.indexOf(LOG_APPLY_JOURNAL_SCHEMA) + 1;

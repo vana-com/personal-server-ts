@@ -13,7 +13,7 @@
  * This adapter is the join. It looks up the retained binding for the presented
  * PDPP grant, reads the chain grant live, and hands both to
  * `verifyPdppGrantBinding`, which checks every axis at once: the record, the
- * deployment, the owner, the grantee app, and revocation.
+ * deployment, the owner, the grantee app, and live grant eligibility.
  *
  * ## Why the verification is not re-implemented here
  *
@@ -23,13 +23,6 @@
  * mirrored into storage. Re-deriving any of that here would create a second
  * opinion about what a valid binding is, and the two would drift. This file
  * only supplies inputs and translates the outcome.
- *
- * `verifyPdppGrantBinding` checks revocation but NOT expiry — that axis is
- * added here, immediately after it passes, using the same
- * `parseGrantExpiresAtSeconds` the legacy chain-grant read path
- * (`verifyDataReadPolicy`) uses. Without it, this bearer path would silently
- * keep serving an expired-but-not-revoked grant that the legacy path already
- * denies — a gap, not a design choice.
  *
  * ## Fail closed, and the retryable distinction
  *
@@ -56,7 +49,6 @@ import {
   verifyPdppGrantBinding,
   type PdppGrantBindingStore,
 } from "@opendatalabs/personal-server-ts-core/grants";
-import { parseGrantExpiresAtSeconds } from "@opendatalabs/personal-server-ts-core/policy";
 import type { GatewayGrantResponse } from "@opendatalabs/vana-sdk/browser";
 import type { Logger } from "pino";
 import type {
@@ -158,6 +150,7 @@ export function chainPermissionEnforcement(
           // the resolved address for that client_id stands in for a signature.
           requestSigner: granteeAddress,
           serverOwner,
+          now: options.now?.(),
         });
       } catch (err) {
         // Every failure here is definite: owner mismatch, grantee mismatch,
@@ -167,33 +160,6 @@ export function chainPermissionEnforcement(
           reason: (err as Error).message,
           retryable: false,
         };
-      }
-
-      // `verifyPdppGrantBinding` does not check expiry — it only checks
-      // revocation. The legacy `/v1/data/:scope` chain-grant read path
-      // (`verifyDataReadPolicy`) enforces `grant.expiresAt`; this bearer path
-      // must not silently skip a check that path already makes. `chainGrant`
-      // is non-null here (a null grant already returned above via
-      // `verifyPdppGrantBinding`'s "not found = revoked" check).
-      const expiresAtSec = parseGrantExpiresAtSeconds(chainGrant!.expiresAt);
-      if (expiresAtSec === null) {
-        return {
-          ok: false,
-          reason: "Grant expiry is invalid",
-          retryable: false,
-        };
-      }
-      if (expiresAtSec > 0) {
-        const nowSec = Math.floor(
-          (options.now?.() ?? new Date()).getTime() / 1000,
-        );
-        if (expiresAtSec < nowSec) {
-          return {
-            ok: false,
-            reason: "Grant has expired",
-            retryable: false,
-          };
-        }
       }
 
       return { ok: true };

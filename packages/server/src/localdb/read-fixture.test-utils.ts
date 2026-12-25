@@ -6,6 +6,7 @@ import {
   connectionQueue,
   type SqlDriver,
 } from "@opendatalabs/personal-server-ts-core/localdb";
+import type { SourceStreamDeclaration } from "@opendatalabs/personal-server-ts-core/stream-sync-read";
 import { openBetterSqlite3 } from "./better-sqlite3-driver.js";
 import { remoteFixture } from "./apply-fixture.test-utils.js";
 import { createServerLocalSync } from "./sync.js";
@@ -13,7 +14,11 @@ const drivers: SqlDriver[] = [];
 afterEach(async () => {
   for (const db of drivers.splice(0)) await db.close();
 });
-export async function databaseReadFixture(connector: string) {
+export async function databaseReadFixture(
+  connector: string,
+  manifests: readonly string[] = [],
+  declarations: readonly SourceStreamDeclaration[] = [],
+) {
   const keys = {
     namespaceHmac: async () => new Uint8Array(32),
     encrypt: async (_s: string, b: Uint8Array) => b,
@@ -45,6 +50,8 @@ export async function databaseReadFixture(connector: string) {
     },
     {
       resolveArtifact: () => undefined,
+      streamScopeManifests: () => manifests,
+      streamScopeDeclarations: declarations,
     },
   );
   return { remote, local };

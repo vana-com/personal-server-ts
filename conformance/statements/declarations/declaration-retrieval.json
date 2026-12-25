@@ -1,0 +1,12 @@
+{
+  "feature": "declaration-retrieval",
+  "whatItIs": "The server fetches a source's declaration over the network from a web address (a declaration pointer) it is given, instead of being handed the document.",
+  "answer": "Vana's Personal Server does not offer declaration-retrieval on this deployment: it learns a declaration only from a local file at start-up or from the operator's request body, and never fetches one from an address",
+  "evidence": "`readDeclarations` (`packages/server/src/pdpp/bootstrap.ts:480-526`) reads declarations named in `config.pdpp.declarationPaths` from local files and opens no network connection. Runtime routes take/return the document itself, never a pointer: operator `POST /pdpp/declarations` (`packages/server/src/routes/pdpp-declarations.ts:66-90`, body via `c.req.text()`) and owner read-back `GET /pdpp/v1/owner/declarations/:source` (`pdpp-declarations.ts:131-145`), which returns the retained document and fetches nothing. `retrieveDeclaration` (`packages/core/src/pdpp/declaration.ts:1431`), its Node wrapper (`declaration-node.ts:13`) and `createPinnedDeclarationFetcher` (`declaration-pinned-fetch.ts:225`) are core library code with no call site in server/lite/front-door/cli/stream-sync or elsewhere under `packages/` outside the library, its index re-exports and tests; no product code reads a `declaration_url`-style pointer. Core capability ≠ deployment offer: this deployment never fetches a declaration from an address.",
+  "core": "934 lists the ways a server accepts a declaration (owner or operator onboarding, an installed catalog, an accepted registry entry, local provisioning); 942 and 944 begin \"When retrieving a declaration\", so the retrieval duties arise only for a server that retrieves one.",
+  "tests": [
+    "family:AS-48a/authorization-family-retrieval-policy-audit"
+  ],
+  "evidenceMethod": "declaration",
+  "status": "ready"
+}

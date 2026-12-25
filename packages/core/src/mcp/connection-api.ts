@@ -1,3 +1,7 @@
+import {
+  assertGatewayGrantShape,
+  gatewayGrantLiveness,
+} from "../grants/gateway-grant.js";
 import { encodeBase64Url } from "../encoding/base64url.js";
 /**
  * Owner-only MCP connection management. Implements the four endpoints listed
@@ -265,10 +269,151 @@ export function buildMcpProtectedResourceMetadataUrl(
 export interface ApproveMcpConnectionInput {
   connectionId: string;
   grants: McpConnectionGrant[];
+  /**
+   * What the owner saw of the pending request while deciding. The ones the
+   * grants leave out are recorded as not granted; a scope asked for since then
+   * stays pending. Absent: nothing says what the owner saw, so every scope the
+   * grants leave out stays pending.
+   */
+  reviewedScopes?: readonly string[];
 }
 
-export interface ApproveMcpConnectionOptions {
-  store: McpConnectionStore;
+/**
+ * Rules for a connection whose page the owner answers over minutes and in
+ * several tabs: a request keeps its identity while it is repeated, denials add
+ * up, and an approval records what it answers. Only the always-on server sets
+ * it. Desktop and PS-Lite check and sign on the server and leave it off.
+ */
+export interface McpAnswerRules {
+  isAlwaysOn?: boolean;
+}
+
+/**
+ * What the owner had in front of them when they approved more access. A page
+ * waits minutes for the network, and the owner can decline elsewhere meanwhile.
+ */
+export interface McpApprovalContext {
+  /** `requestedAt` of the request the approval answers. */
+  requestedAt?: string;
+  /**
+   * `decidedAt` of the last decision a page that adds access without a request
+   * showed; null for none. Lets the owner take back an earlier denial there.
+   */
+  decidedAt?: string | null;
+}
+
+/**
+ * Whether an approval is one the connection already has: its answer was lost
+ * and the page sent it again. There is nothing left to write, and what came
+ * after it stands.
+ */
+export function isMcpApprovalRepeated(
+  { scopeAccessDecision, grants }: McpConnectionRecord,
+  approval: McpApprovalContext & { grants: readonly McpConnectionGrant[] },
+): boolean {
+  return (
+    approval.requestedAt !== undefined &&
+    scopeAccessDecision?.decision === "approved" &&
+    scopeAccessDecision.requestedAt === approval.requestedAt &&
+    approval.grants.every(({ grantId, scopes }) =>
+      grants.some(
+        (own) =>
+          own.grantId.toLowerCase() === grantId.toLowerCase() &&
+          scopes.every((scope) => own.scopes.includes(scope)),
+      ),
+    )
+  );
+}
+
+/**
+ * Whether the owner answered otherwise after an approval was given: the request
+ * it answers is no longer pending, or it adds a scope the owner declined
+ * without showing that it knows. `live` is what the connection can read now.
+ */
+export function isMcpApprovalOutdated(
+  { scopeAccessRequest, scopeAccessDecision }: McpConnectionRecord,
+  approval: McpApprovalContext & { grants: readonly McpConnectionGrant[] },
+  live: readonly McpConnectionGrant[],
+): boolean {
+  const { requestedAt } = approval;
+  const scopes = approval.grants.flatMap((grant) => grant.scopes);
+  if (
+    requestedAt !== undefined &&
+    scopeAccessRequest?.requestedAt !== requestedAt
+  )
+    return true;
+  if (
+    !scopeAccessDecision ||
+    approval.decidedAt === scopeAccessDecision.decidedAt
+  )
+    return false;
+  const asked = requestedAt === undefined ? [] : scopeAccessRequest!.scopes;
+  return scopes.some(
+    (scope) =>
+      !asked.includes(scope) &&
+      !live.some((grant) => grantCoversScope(grant, scope)) &&
+      scopeAccessDecision.deniedScopes.some((denied) =>
+        overlaps(scope, denied),
+      ),
+  );
+}
+
+function overlaps(left: string, right: string): boolean {
+  const covers = (entry: string, scope: string) =>
+    grantCoversScope({ grantId: "", scopes: [entry] }, scope);
+  return covers(left, right) || covers(right, left);
+}
+
+/**
+ * Live grants without what the owner has not said yes to: the scopes of an open
+ * request, and those declined since the last approval. The Gateway may name
+ * them, because the owner signs before the connection is approved, and the
+ * record may still list one the owner had removed at the Gateway before.
+ */
+export function withoutUnapprovedScopes(
+  live: readonly McpConnectionGrant[],
+  {
+    scopeAccessRequest,
+    scopeAccessDecision,
+    approvedAt,
+  }: Pick<
+    McpConnectionRecord,
+    "scopeAccessRequest" | "scopeAccessDecision" | "approvedAt"
+  >,
+): McpConnectionGrant[] {
+  const isDeclinedSince =
+    scopeAccessDecision &&
+    !(Date.parse(scopeAccessDecision.decidedAt) < Date.parse(approvedAt ?? ""));
+  const withheld = [
+    ...(scopeAccessRequest?.scopes ?? []),
+    ...(isDeclinedSince ? scopeAccessDecision.deniedScopes : []),
+  ];
+  return live.flatMap((grant) => {
+    const scopes = grant.scopes.filter(
+      (entry) =>
+        !withheld.some((scope) =>
+          grantCoversScope({ ...grant, scopes: [entry] }, scope),
+        ),
+    );
+    return scopes.length > 0 ? [{ ...grant, scopes }] : [];
+  });
+}
+
+/** Bounds a record that a client could make grow by asking again and again. */
+const MAX_DENIED_SCOPES = 100;
+
+/** Earlier denials stand until an approval grants the scope. */
+function withEarlierDenials(
+  denied: readonly string[],
+  earlier: McpScopeAccessDecision | undefined,
+  isLeftOut: (scope: string) => boolean,
+): string[] {
+  const kept = earlier?.deniedScopes.filter(isLeftOut) ?? [];
+  return Array.from(new Set([...denied, ...kept])).slice(0, MAX_DENIED_SCOPES);
+}
+
+export interface ApproveMcpConnectionOptions extends McpAnswerRules {
+  store: Pick<McpConnectionStore, "mutate">;
   now?: () => Date;
 }
 
@@ -316,8 +461,11 @@ export async function approveMcpConnection(
       );
     }
     const pendingRequest = existing.scopeAccessRequest;
-    const remainingRequestScopes = pendingRequest?.scopes.filter(
-      (scope) => !input.grants.some((grant) => grantCoversScope(grant, scope)),
+    const isLeftOut = (scope: string) =>
+      !input.grants.some((grant) => grantCoversScope(grant, scope));
+    const leftOut = pendingRequest?.scopes.filter(isLeftOut);
+    const remainingRequestScopes = leftOut?.filter(
+      (scope) => !input.reviewedScopes?.includes(scope),
     );
     // A narrowed request is a different request: its old link stops loading
     // it (the read token is dropped) and the page falls back to a signed read.
@@ -335,10 +483,51 @@ export async function approveMcpConnection(
               scopes: remainingRequestScopes,
             }
           : undefined,
+      scopeAccessDecision: options.isAlwaysOn
+        ? decisionAfterApproval(
+            existing,
+            approvedAt,
+            isLeftOut,
+            leftOut?.filter((scope) => input.reviewedScopes?.includes(scope)),
+          )
+        : existing.scopeAccessDecision,
     };
   });
   if (!updated) throw new McpConnectionNotFoundError(input.connectionId);
   return updated;
+}
+
+/**
+ * The owner's last answer once new grants are in. An approval that answers a
+ * request replaces it; any other one takes back the denials it overrides.
+ */
+function decisionAfterApproval(
+  { scopeAccessRequest, scopeAccessDecision }: McpConnectionRecord,
+  decidedAt: string,
+  isLeftOut: (scope: string) => boolean,
+  deniedScopes: string[] = [],
+): McpScopeAccessDecision | undefined {
+  const approvedScopes =
+    scopeAccessRequest?.scopes.filter((scope) => !isLeftOut(scope)) ?? [];
+  if (scopeAccessRequest && approvedScopes.length + deniedScopes.length > 0)
+    return {
+      decision: approvedScopes.length > 0 ? "approved" : "denied",
+      approvedScopes,
+      deniedScopes: withEarlierDenials(
+        deniedScopes,
+        scopeAccessDecision,
+        isLeftOut,
+      ),
+      requestedAt: scopeAccessRequest.requestedAt,
+      decidedAt,
+    };
+  if (!scopeAccessDecision) return undefined;
+  const stillDenied = scopeAccessDecision.deniedScopes.filter(isLeftOut);
+  if (stillDenied.length === scopeAccessDecision.deniedScopes.length)
+    return scopeAccessDecision;
+  return stillDenied.length > 0 || scopeAccessDecision.decision === "approved"
+    ? { ...scopeAccessDecision, deniedScopes: stillDenied }
+    : undefined;
 }
 
 function grantCoversScope(grant: McpConnectionGrant, scope: string): boolean {
@@ -389,6 +578,19 @@ export function narrowGrants(
   });
 }
 
+/**
+ * `requestedAt` names a request. One made in the same millisecond as an
+ * earlier one, or by a host whose clock is behind, still gets its own.
+ */
+function laterThan(
+  at: string,
+  earlier: readonly (string | undefined)[],
+): string {
+  const times = earlier.map((time) => Date.parse(time ?? "") + 1);
+  const latest = times.filter(Number.isFinite);
+  return new Date(Math.max(Date.parse(at), ...latest)).toISOString();
+}
+
 export interface RequestMcpScopeAccessOutput {
   connection: McpConnectionRecord;
   requestRecorded: boolean;
@@ -409,7 +611,10 @@ export async function requestMcpScopeAccess(
     /** Grants live now; filters the request instead of the stored grants. */
     liveGrants?: McpConnectionRecord["grants"];
   },
-  options: { store: McpConnectionStore; now?: () => Date },
+  options: McpAnswerRules & {
+    store: Pick<McpConnectionStore, "mutate">;
+    now?: () => Date;
+  },
 ): Promise<RequestMcpScopeAccessOutput> {
   const requestedAt = nowIso(options.now);
   const readToken = randomToken();
@@ -445,11 +650,28 @@ export async function requestMcpScopeAccess(
     ).sort();
     if (scopes.length === 0) return existing;
     if (scopes.length > MCP_SCOPE_ACCESS_REQUEST_LIMIT) return existing;
-    const reason = input.reason?.trim() || existing.scopeAccessRequest?.reason;
+    const previous = existing.scopeAccessRequest;
+    // A client repeats its call to look for an answer. That is the same
+    // request, so a page that has it open can still answer it, for the reason
+    // it shows.
+    const isRepeated =
+      options.isAlwaysOn &&
+      previous?.scopes.length === scopes.length &&
+      scopes.every((scope) => previous.scopes.includes(scope));
+    const reason = isRepeated
+      ? previous.reason
+      : input.reason?.trim() || previous?.reason;
     const request: McpScopeAccessRequest = {
       scopes,
       ...(reason ? { reason } : {}),
-      requestedAt,
+      requestedAt: isRepeated
+        ? previous.requestedAt
+        : options.isAlwaysOn
+          ? laterThan(requestedAt, [
+              previous?.requestedAt,
+              existing.scopeAccessDecision?.requestedAt,
+            ])
+          : requestedAt,
       readTokenHash,
       readTokenExpiresAt,
     };
@@ -827,7 +1049,10 @@ export async function editMcpConnectionAccess(
 /** Owner declines the pending request; the decision stays for the client. */
 export async function denyMcpScopeAccessRequest(
   input: { connectionId: string },
-  options: { store: McpConnectionStore; now?: () => Date },
+  options: McpAnswerRules & {
+    store: Pick<McpConnectionStore, "mutate">;
+    now?: () => Date;
+  },
 ): Promise<McpConnectionRecord> {
   const decidedAt = nowIso(options.now);
   const updated = await options.store.mutate(input.connectionId, (latest) => {
@@ -835,18 +1060,41 @@ export async function denyMcpScopeAccessRequest(
     const decision: McpScopeAccessDecision = {
       decision: "denied",
       approvedScopes: [],
-      deniedScopes: pending.scopes,
+      deniedScopes: options.isAlwaysOn
+        ? withEarlierDenials(
+            pending.scopes,
+            latest.scopeAccessDecision,
+            (scope) =>
+              !latest.grants.some((grant) => grantCoversScope(grant, scope)),
+          )
+        : pending.scopes,
       requestedAt: pending.requestedAt,
       decidedAt,
     };
     return {
       ...latest,
+      // An older always-on host may have kept a scope the owner had removed at
+      // the Gateway, and one that knows no decisions would read it. Elsewhere
+      // a request can name a held scope just because the Gateway was down.
+      ...(options.isAlwaysOn && {
+        grants: withoutScopes(latest.grants, pending.scopes),
+      }),
       scopeAccessRequest: undefined,
       scopeAccessDecision: decision,
     };
   });
   if (!updated) throw new McpConnectionNotFoundError(input.connectionId);
   return updated;
+}
+
+function withoutScopes(
+  grants: readonly McpConnectionGrant[],
+  declined: readonly string[],
+): McpConnectionGrant[] {
+  return grants.flatMap((grant) => {
+    const scopes = grant.scopes.filter((scope) => !declined.includes(scope));
+    return scopes.length > 0 ? [{ ...grant, scopes }] : [];
+  });
 }
 
 function requirePendingScopeRequest(
@@ -975,18 +1223,35 @@ async function readLiveGrantState(
   // One clock reading after ALL the lookups: a grant that expired while a
   // later lookup ran must not pass its scopes on. Only a grant that is live
   // now does; a revoked, expired or missing one counts as never granted.
-  const nowSeconds = Math.floor(nowMs(now) / 1000);
+  const checkedAt = nowMs(now);
   const liveGrants: LiveGrant[] = [];
   for (const { grantId, live } of looked) {
-    if (live.revokedAt || isGrantExpired(live, nowSeconds)) continue;
-    const liveExpiry = parseExpirySeconds(live.expiresAt);
+    try {
+      assertGatewayGrantShape(live);
+    } catch {
+      throw new McpScopeRequestError(
+        "GATEWAY_UNAVAILABLE",
+        `Malformed grant ${grantId}`,
+        502,
+      );
+    }
+    const result = gatewayGrantLiveness(live, checkedAt);
+    if (result.status !== "live") continue;
     liveGrants.push({ grantId, scopes: [...live.scopes] });
     anyLive = true;
-    if (liveExpiry === undefined) {
+    if (result.unixSeconds === null) {
       anyPerpetual = true;
     } else {
+      const seconds = Number(result.unixSeconds);
+      if (!Number.isSafeInteger(seconds) || seconds <= 0) {
+        throw new McpScopeRequestError(
+          "GATEWAY_UNAVAILABLE",
+          `Grant ${grantId} has an expiry that cannot be carried over`,
+          502,
+        );
+      }
       expiresAt =
-        expiresAt === undefined ? liveExpiry : Math.max(expiresAt, liveExpiry);
+        expiresAt === undefined ? seconds : Math.max(expiresAt, seconds);
     }
   }
   return {
@@ -1005,45 +1270,6 @@ function parseUint(value: unknown): bigint | null {
   return BigInt(value);
 }
 
-/** Parsed as already expired: anything we cannot read is never "perpetual". */
-const EXPIRED_AT_SECONDS = 0;
-/** Unix seconds above this (year 5138) are really milliseconds. */
-const MAX_UNIX_SECONDS = 1e11;
-const ISO_DATE_TIME =
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/u;
-
-/**
- * The gateway's expiry (data-gateway lib/grants.ts: `expiresAt` is an ISO 8601
- * string or null; the uint256 form is unix seconds, "0" meaning no expiry), as
- * unix seconds. `undefined` is perpetual and only null, undefined or "0" give
- * it. Anything unreadable fails closed as already expired.
- */
-function parseExpirySeconds(value: unknown): number | undefined {
-  if (value === null || value === undefined) return undefined;
-  if (typeof value !== "string") return EXPIRED_AT_SECONDS;
-  if (/^\d+$/u.test(value)) {
-    const seconds = Number(value);
-    if (seconds === 0) return undefined;
-    return Number.isFinite(seconds) && seconds <= MAX_UNIX_SECONDS
-      ? seconds
-      : EXPIRED_AT_SECONDS;
-  }
-  const ms = ISO_DATE_TIME.test(value) ? Date.parse(value) : Number.NaN;
-  return Number.isFinite(ms) ? Math.floor(ms / 1000) : EXPIRED_AT_SECONDS;
-}
-
-/** The one expiry rule: the gateway's `expired` flag, or `expiresAt` reached. */
-export function isGrantExpired(
-  grant: { expired?: boolean; expiresAt?: unknown },
-  nowSeconds: number,
-): boolean {
-  const expiresAt = parseExpirySeconds(grant.expiresAt);
-  return (
-    Boolean(grant.expired) ||
-    (expiresAt !== undefined && expiresAt <= nowSeconds)
-  );
-}
-
 /**
  * The connection's grants that are still live at the gateway (present, not
  * revoked, not expired), each with the scopes the gateway holds for it now.
@@ -1057,30 +1283,37 @@ export async function liveMcpGrants(
   gateway: Pick<GatewayClient, "getGrant"> | undefined,
   now: () => Date = () => new Date(),
 ): Promise<LiveGrant[]> {
+  // No gateway means no authority to say a grant still stands: no grants.
+  if (!gateway) return [];
+  return lookUpLiveMcpGrants(connection, gateway, now).catch(() => []);
+}
+
+/** `liveMcpGrants` that rejects when a lookup fails. */
+export async function lookUpLiveMcpGrants(
+  connection: McpConnectionRecord,
+  gateway: Pick<GatewayClient, "getGrant">,
+  now: () => Date = () => new Date(),
+): Promise<LiveGrant[]> {
   const grantIds = sortedUnique(
     connection.grants.map((grant) => grant.grantId),
   );
   if (connection.status !== "approved") return [];
-  // No gateway means no authority to say a grant still stands: no grants.
-  if (!gateway) return [];
-  try {
-    const looked = await Promise.all(
-      grantIds.map(async (grantId) => ({
-        grantId,
-        live: await gateway.getGrant(grantId),
-      })),
-    );
-    // One clock reading after ALL the lookups: a grant that expired while a
-    // later lookup ran is not live.
-    const nowSeconds = Math.floor(now().getTime() / 1000);
-    return looked.flatMap(({ grantId, live }) =>
-      !live || live.revokedAt || isGrantExpired(live, nowSeconds)
-        ? []
-        : [{ grantId, scopes: [...live.scopes] }],
-    );
-  } catch {
-    return [];
-  }
+  const looked = await Promise.all(
+    grantIds.map(async (grantId) => ({
+      grantId,
+      live: await gateway.getGrant(grantId),
+    })),
+  );
+  // One clock reading after ALL the lookups: a grant that expired while a
+  // later lookup ran is not live.
+  const checkedAt = now().getTime();
+  return looked.flatMap(({ grantId, live }) => {
+    if (!live) return [];
+    assertGatewayGrantShape(live);
+    return gatewayGrantLiveness(live, checkedAt).status === "live"
+      ? [{ grantId, scopes: [...live.scopes] }]
+      : [];
+  });
 }
 
 /** True when the connection has grants and every one is live. */
@@ -1261,10 +1494,14 @@ export function assertStorableScopes(scopes: readonly unknown[]): void {
   }
 }
 
-export async function createMcpOAuthAuthorization(
+/** Checks an authorize request and builds its pending records. Stores nothing. */
+export async function buildMcpOAuthAuthorization(
   input: CreateMcpOAuthAuthorizationInput,
-  options: CreateMcpOAuthAuthorizationOptions,
-): Promise<CreateMcpOAuthAuthorizationOutput> {
+  options: Pick<CreateMcpOAuthAuthorizationOptions, "publicOrigin" | "now">,
+): Promise<{
+  connection: McpConnectionRecord;
+  authorization: McpOAuthAuthorizationRecord;
+}> {
   if (!input.clientId.trim()) {
     throw new McpOAuthAuthorizationError(
       "invalid_client",
@@ -1311,15 +1548,8 @@ export async function createMcpOAuthAuthorization(
       now: () => now,
     },
   );
-  await replacePendingOAuthConnections(
-    options.connectionStore,
-    input.clientId,
-    now.getTime() - OAUTH_AUTHORIZATION_TTL_MS,
-    connection,
-  );
-  const authorizationId = randomId();
-  const record: McpOAuthAuthorizationRecord = {
-    id: authorizationId,
+  const authorization: McpOAuthAuthorizationRecord = {
+    id: randomId(),
     clientId: input.clientId,
     ...(input.clientName ? { clientName: input.clientName } : {}),
     ...(input.clientUri ? { clientUri: input.clientUri } : {}),
@@ -1334,13 +1564,31 @@ export async function createMcpOAuthAuthorization(
     createdAt: now.toISOString(),
     expiresAt,
   };
-  await options.authorizationStore.create(record);
+
+  return { connection, authorization };
+}
+
+export async function createMcpOAuthAuthorization(
+  input: CreateMcpOAuthAuthorizationInput,
+  options: CreateMcpOAuthAuthorizationOptions,
+): Promise<CreateMcpOAuthAuthorizationOutput> {
+  const { connection, authorization } = await buildMcpOAuthAuthorization(
+    input,
+    options,
+  );
+  await replacePendingOAuthConnections(
+    options.connectionStore,
+    input.clientId,
+    Date.parse(authorization.createdAt) - OAUTH_AUTHORIZATION_TTL_MS,
+    connection,
+  );
+  await options.authorizationStore.create(authorization);
 
   return {
-    authorizationId,
-    connectionId: created.connectionId,
-    granteeAddress: created.granteeAddress,
-    expiresAt,
+    authorizationId: authorization.id,
+    connectionId: authorization.connectionId,
+    granteeAddress: authorization.granteeAddress,
+    expiresAt: authorization.expiresAt,
   };
 }
 
@@ -1863,7 +2111,7 @@ async function hashMcpOAuthAuthorizationCode(code: string): Promise<string> {
   return hashConnectionToken(`mcp-oauth-code:${code}`);
 }
 
-async function verifyPkceS256(input: {
+export async function verifyPkceS256(input: {
   codeVerifier: string;
   expectedChallenge: string;
 }): Promise<boolean> {

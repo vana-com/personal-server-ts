@@ -17,3 +17,10 @@ export type {
   ImportIssue,
   ImportProblem,
 } from "./service.js";
+
+export {
+  createStreamScopeResolver,
+  manifestSourceStreams,
+  type SourceStreamDeclaration,
+  type StreamScopeResolver,
+} from "./scope-resolution.js";

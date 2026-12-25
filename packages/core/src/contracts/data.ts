@@ -11,6 +11,7 @@ import {
 } from "../ports/index.js";
 import type {
   IndexEntry,
+  LegacyPrecondition,
   NewIndexEntry,
   ScopeSummary,
 } from "../storage/index/types.js";
@@ -66,8 +67,7 @@ export interface LegacyProducerProvenance {
   inputs: Array<{ stream: string; changes_since_token: string }>;
   payload_sha256: string;
 }
-export type LegacyPrecondition =
-  { kind: "none" } | { kind: "match"; version: number };
+export type { LegacyPrecondition } from "../storage/index/types.js";
 
 export interface DataContractErrorBody {
   error: DataContractErrorCode;
@@ -202,12 +202,20 @@ export class VersionSupersededError extends Error {
   }
 }
 
+/** An append found an already published version at its proposed path. */
+export class VersionSlotTakenError extends Error {
+  constructor() {
+    super("A version already occupies the selected timestamp");
+    this.name = "VersionSlotTakenError";
+  }
+}
+
 async function indexWrittenEnvelope(
   storage: IngestDataContractInput["storage"],
   entry: Parameters<IngestDataContractInput["storage"]["insertEntry"]>[0],
-): Promise<void> {
+): Promise<IndexEntry> {
   try {
-    await storage.insertEntry(entry);
+    return await storage.insertEntry(entry);
   } catch (err) {
     // The seal closed between the blob and its row. That is a refusal the
     // caller answers (426/503), not a half-finished write to repair; a
@@ -222,7 +230,10 @@ async function commitWrittenEnvelope(
   envelope: DataFileEnvelope,
   entry: Omit<NewIndexEntry, "path" | "sizeBytes"> & { sizeBytes?: number },
   precondition?: LegacyPrecondition,
-): Promise<{ ok: true; writeResult: WriteResult } | DataContractError> {
+): Promise<
+  | { ok: true; writeResult: WriteResult; indexedEntry?: IndexEntry }
+  | DataContractError
+> {
   if (storage.commitEnvelope) {
     const result = await storage.commitEnvelope(envelope, entry, precondition);
     if (!result.ok) {
@@ -239,13 +250,19 @@ async function commitWrittenEnvelope(
     }
     return result;
   }
-  if (precondition) {
+  const requireUnusedSlot = precondition?.kind === "slot-empty";
+  if (precondition && !requireUnusedSlot) {
     throw new Error("Conditional legacy writes require atomic storage support");
   }
   if (storage.writeEnvelopeAndIndex) {
-    const indexed = await storage.writeEnvelopeAndIndex(envelope, entry);
+    const indexed = requireUnusedSlot
+      ? await storage.writeEnvelopeAndIndex(envelope, entry, {
+          requireUnusedSlot: true,
+        })
+      : await storage.writeEnvelopeAndIndex(envelope, entry);
     return {
       ok: true,
+      indexedEntry: indexed,
       writeResult: {
         path: indexed.path,
         relativePath: indexed.path,
@@ -253,13 +270,21 @@ async function commitWrittenEnvelope(
       },
     };
   }
+  if (requireUnusedSlot) {
+    const stored = storage.findEntry({
+      scope: envelope.scope,
+      at: envelope.collectedAt,
+    });
+    if (stored?.collectedAt === envelope.collectedAt)
+      throw new VersionSlotTakenError();
+  }
   const writeResult = await storage.writeEnvelope(envelope);
-  await indexWrittenEnvelope(storage, {
+  const indexedEntry = await indexWrittenEnvelope(storage, {
     ...entry,
     path: writeResult.relativePath,
     sizeBytes: entry.sizeBytes ?? writeResult.sizeBytes,
   });
-  return { ok: true, writeResult };
+  return { ok: true, writeResult, indexedEntry };
 }
 
 export interface IngestDataContractInput {
@@ -303,12 +328,14 @@ export interface IngestDataContractResult {
     importReceipt?: ImportReceipt;
   };
   writeResult: WriteResult;
+  /** Exact local row installed by this write, for version-fenced cleanup. */
+  indexedEntry?: IndexEntry;
   replay?: false;
 }
 
 export type IngestImportReplayResult = Omit<
   IngestDataContractResult,
-  "writeResult" | "replay"
+  "writeResult" | "indexedEntry" | "replay"
 > & { replay: true };
 
 export interface IngestBinaryDataContractInput {
@@ -773,6 +800,7 @@ export async function ingestDataContract(
       : {}),
   };
   let writeResult: WriteResult;
+  let indexedEntry: IndexEntry | undefined;
   let importReceipt: ImportReceipt | undefined;
   if (input.import) {
     // A durable owner import is its own commit protocol (operation row,
@@ -828,6 +856,7 @@ export async function ingestDataContract(
     );
     if (!committed.ok) return committed;
     writeResult = committed.writeResult;
+    indexedEntry = committed.indexedEntry;
   }
   try {
     await writeBlockSidecars(input.storage, envelope);
@@ -852,6 +881,7 @@ export async function ingestDataContract(
       ...(importReceipt ? { importReceipt } : {}),
     },
     writeResult,
+    ...(indexedEntry && { indexedEntry }),
   };
 }
 

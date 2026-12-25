@@ -210,7 +210,10 @@ export function createGatewayLineageClient(
       );
       if (res.status === 404) return null;
       if (!res.ok) {
-        throw new Error(`Gateway error: ${res.status} ${res.statusText}`);
+        const detail = res.statusText.trim();
+        throw new Error(
+          `Gateway error: ${res.status}${detail ? ` ${detail}` : ""}`,
+        );
       }
       const body = await readJson(res);
       const data = isRecord(body) ? body.data : undefined;

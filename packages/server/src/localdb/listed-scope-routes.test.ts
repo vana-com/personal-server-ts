@@ -27,7 +27,7 @@ import { openBetterSqlite3 } from "./better-sqlite3-driver.js";
 
 // The resolver applies registry heads before it reads; the rows below are
 // already installed, so there is nothing to fetch.
-vi.mock("../../../core/src/localdb/apply.js", () => ({
+vi.mock("../../../core/src/localdb/device-apply.js", () => ({
   applyConnection: vi.fn(async () => []),
 }));
 

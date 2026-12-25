@@ -1,4 +1,5 @@
 /** Shared read contracts and owner status helpers for the database model. */
+import type { CollectionResult } from "../stream-sync/collection-result.js";
 import type {
   ControlState,
   StreamHeadView,
@@ -94,8 +95,14 @@ export interface ResolveInput {
   readonly legacyFile: boolean;
   /** The caller reads as the owner (`isOwnerView`), not as a grantee. */
   readonly isOwnerView: boolean;
-  /** Explicit owner inspection only; never enables grantee or paid reads. */
+  /**
+   * Serve a live installed head that is not proven complete. Owner inspection
+   * and MCP grant reads set it; it never enables paid reads or a read that
+   * asks for completeness.
+   */
   readonly includeIncomplete?: boolean;
+  /** Owner read-back for sharing uses the same completeness gate as grants. */
+  readonly requireComplete?: boolean;
 }
 
 /**
@@ -268,6 +275,12 @@ export interface StreamSyncConnectionStatus {
          * complete (a stream still loading holds a subset by design).
          */
         readonly digest?: string | null;
+        /**
+         * Present only on a live stream that is not `complete`: what the last
+         * import on this device said it left unread. For labels; absent when it
+         * cannot be told, and on every server that predates the field.
+         */
+        readonly collectionResult?: CollectionResult;
         /** Set while a first load serves its applied parts; owner diagnostics. */
         readonly partial?: PartialView & { readonly version: number };
       }

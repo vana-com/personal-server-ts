@@ -18,7 +18,12 @@
 
 import { deriveMasterKey } from "@opendatalabs/vana-sdk/browser";
 import { streamMasterKeyFromSignature } from "@opendatalabs/personal-server-ts-stream-sync";
-import { recoverMessageAddress, type Address, type Hex } from "viem";
+import {
+  bytesToHex,
+  recoverMessageAddress,
+  type Address,
+  type Hex,
+} from "viem";
 
 /** The message the owner signs (personal_sign). Same string as the SDK's MASTER_KEY_MESSAGE. */
 export const OWNER_MASTER_KEY_MESSAGE = "vana-master-key-v1" as const;
@@ -40,6 +45,23 @@ export function recoverOwnerAddress(masterKeySignature: Hex): Promise<Address> {
     message: OWNER_MASTER_KEY_MESSAGE,
     signature: masterKeySignature,
   });
+}
+
+/**
+ * Whether `signature` (65 raw bytes, as a capsule holds it) is `owner`'s
+ * master-key signature. False, never a throw, for bytes that do not recover.
+ */
+export async function isOwnerMasterKeySignature(
+  signature: Uint8Array,
+  owner: string,
+): Promise<boolean> {
+  if (signature.length !== 65) return false;
+  try {
+    const signer = await recoverOwnerAddress(bytesToHex(signature));
+    return signer.toLowerCase() === owner.toLowerCase();
+  } catch {
+    return false;
+  }
 }
 
 /** The legacy master key: the raw 65 signature bytes. Unchanged from the SDK. */

@@ -322,6 +322,10 @@ export interface LegacyScopeViewPort {
    * it cannot delete a taken-over source.
    */
   connectionsOf?(connector: string): string[];
+  /** Held connections and their single registered source binding. */
+  connectionsWithSourceOf?(
+    connector: string,
+  ): { instance: string; sourceId: string | null }[];
   /**
    * True when this connector's own connections took the source over: one holds
    * rows, was reset (generation above 1) or was deleted. It checks one
@@ -1396,6 +1400,19 @@ export function createLegacyScopeView(
               authority.hasHeldData(connection.instance, null),
           )
           .map((connection) => connection.instance),
+      );
+    },
+    connectionsWithSourceOf(connector) {
+      return authority.readSnapshot(() =>
+        authority
+          .listMethodConnections([connector])
+          .filter(
+            (connection) =>
+              connection.deletedAt === null &&
+              (connection.sourceId === null ||
+                authority.hasHeldData(connection.instance, null)),
+          )
+          .map(({ instance, sourceId }) => ({ instance, sourceId })),
       );
     },
     connectorTookOver(connector) {

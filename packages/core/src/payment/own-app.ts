@@ -1,3 +1,11 @@
+import {
+  AdditionsBudget,
+  AdditionsBudgetExceeded,
+  readBoundedJson,
+} from "../additions/budget.js";
+
+const OWN_APP_EVIDENCE_BUDGET = 32 * 1024;
+
 /** Fee evidence only: callers must first authorize the app's live data grant. */
 export async function isOwnAppRead(input: {
   accountUrl: string;
@@ -31,13 +39,31 @@ export async function isOwnAppRead(input: {
     dataOwner,
     network,
   }).toString();
+  const signal = AbortSignal.timeout(6000);
   const response = await fetch(url, {
     redirect: "error",
     cache: "no-store",
-    signal: AbortSignal.timeout(6000),
+    signal,
   });
-  if (!response.ok) throw new Error("Account own-app evidence unavailable");
-  const body: unknown = await response.json();
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new Error("Account own-app evidence unavailable");
+  }
+  let body: unknown;
+  try {
+    body = await readBoundedJson(
+      response,
+      new AdditionsBudget(OWN_APP_EVIDENCE_BUDGET, undefined, signal),
+    );
+  } catch (error) {
+    if (error instanceof AdditionsBudgetExceeded) {
+      throw new Error("Account own-app evidence is too large");
+    }
+    // Malformed response contents are not a useful payment diagnostic.
+    if (error instanceof SyntaxError)
+      throw new Error("Invalid own-app evidence");
+    throw error;
+  }
   if (!body || typeof body !== "object")
     throw new Error("Invalid own-app evidence");
   const evidence = body as Record<string, unknown>;

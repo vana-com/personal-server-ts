@@ -150,7 +150,13 @@ export function createRateLimitPolicyFeed(
         const policy = parseRateLimitPolicy(header);
         if (policy) {
           current = policy;
-          for (const listener of listeners) listener(policy);
+          for (const listener of listeners) {
+            try {
+              listener(policy);
+            } catch {
+              // An advisory subscriber must not fail the transport or starve others.
+            }
+          }
         }
       }
       return response;

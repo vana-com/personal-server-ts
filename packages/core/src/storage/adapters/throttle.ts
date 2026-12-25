@@ -68,7 +68,7 @@ export async function settleFailure(
   response: Response,
 ): Promise<number | undefined> {
   if (!THROTTLE_STATUSES.has(response.status)) {
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     return undefined;
   }
   return retryAfterMsOf(response);

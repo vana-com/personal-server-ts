@@ -1,6 +1,6 @@
 /**
- * In-memory DataStoragePort for unit tests: envelopes in a Map, index rows
- * in an array, CAS revisions assigned max+1 per scope like the real index.
+ * In-memory DataStoragePort for tests and for the sandbox’s disposable
+ * file cache. The storage/memory package export targets only this module.
  */
 
 import type { DataFileEnvelope } from "@opendatalabs/vana-sdk/browser";
@@ -100,7 +100,7 @@ export function createMemoryDataStorage(
     return {
       path,
       relativePath: path,
-      sizeBytes: JSON.stringify(envelope).length,
+      sizeBytes: new TextEncoder().encode(JSON.stringify(envelope)).byteLength,
     };
   };
 

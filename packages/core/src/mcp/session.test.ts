@@ -183,6 +183,45 @@ describe("createMcpSession", () => {
     },
   );
 
+  it.each([
+    ["missing expiry", { expiresAt: undefined }, "GRANT_REVOKED"],
+    ["malformed grantee", { granteeId: 42 }, "BAD_GATEWAY"],
+    ["malformed owner", { grantorAddress: 42 }, "BAD_GATEWAY"],
+  ])("rejects a session for %s", async (_label, changes, errorCode) => {
+    const gateway = fakeGateway(grant(changes));
+    await expect(
+      createMcpSession(
+        { builderAddress: BUILDER, grantId: "grant_1" },
+        {
+          store: createInMemoryMcpSessionStore(),
+          authSessionVerifier: gateway,
+          grantVerifier: gateway,
+          serverOwner: OWNER,
+          randomToken: () => "session",
+        },
+      ),
+    ).rejects.toMatchObject({ errorCode });
+  });
+
+  it("admits a grant that has a fraction of a millisecond left", async () => {
+    const gateway = fakeGateway(
+      grant({ expiresAt: "2026-12-03T12:00:00.123456Z" }),
+    );
+    await expect(
+      createMcpSession(
+        { builderAddress: BUILDER, grantId: "grant_1" },
+        {
+          store: createInMemoryMcpSessionStore(),
+          authSessionVerifier: gateway,
+          grantVerifier: gateway,
+          serverOwner: OWNER,
+          now: () => Date.parse("2026-12-03T12:00:00.123Z"),
+          randomToken: () => "session",
+        },
+      ),
+    ).resolves.toMatchObject({ accessToken: "session" });
+  });
+
   it("fails the mint when the grant expires after the lookups but before the proof is reserved", async () => {
     const store = createInMemoryMcpSessionStore();
     const replayStore = createInMemoryMcpProofReplayStore();
@@ -441,6 +480,8 @@ describe("createMcpSessionAuthPort", () => {
           paymentStatus: "pending",
           fee: {
             totalDue: "100",
+            registrationFee: "10",
+            dataAccessFee: "90",
             asset: "0x0000000000000000000000000000000000000fee",
           },
           ...scenario.grantOverrides,
@@ -619,6 +660,8 @@ describe("createMcpSessionAuthPort", () => {
         paymentStatus: "pending",
         fee: {
           totalDue: "100",
+          registrationFee: "10",
+          dataAccessFee: "90",
           asset: "0x0000000000000000000000000000000000000fee",
         },
       }),
@@ -688,6 +731,8 @@ describe("createMcpSessionAuthPort", () => {
         paymentStatus: "pending",
         fee: {
           totalDue: "100",
+          registrationFee: "10",
+          dataAccessFee: "90",
           asset: "0x0000000000000000000000000000000000000fee",
         },
       }),
@@ -755,6 +800,8 @@ describe("createMcpSessionAuthPort", () => {
         paymentStatus: "pending",
         fee: {
           totalDue: "100",
+          registrationFee: "10",
+          dataAccessFee: "90",
           asset: "0x0000000000000000000000000000000000000fee",
         },
       }),
@@ -807,6 +854,66 @@ describe("createMcpSessionAuthPort", () => {
     ).rejects.toMatchObject({ code: 410, errorCode: "DATA_DELETED" });
 
     expect(signRecordDataAccess).not.toHaveBeenCalled();
+  });
+
+  it("refuses a paid read with 403 while the owner keeps data only on their computer", async () => {
+    const gw = fakeGateway(
+      grant({
+        paymentStatus: "pending",
+        fee: {
+          totalDue: "100",
+          registrationFee: "10",
+          dataAccessFee: "90",
+          asset: "0x0000000000000000000000000000000000000fee",
+        },
+      }),
+    );
+    const signRecordDataAccess = vi.fn().mockResolvedValue("0xsig");
+    const paymentFetch = vi.fn();
+    const port = createMcpSessionAuthPort({
+      builderAddress: BUILDER,
+      grantId: "grant_1",
+      authSessionVerifier: gw,
+      grantVerifier: gw,
+      serverOwner: OWNER,
+      payment: {
+        dataApiDeps: {
+          storage: {
+            findEntry: () => ({
+              scope: "instagram.profile",
+              collectedAt: "2026-06-06T00:00:00Z",
+              createdAt: "2026-06-06T00:00:00Z",
+              fileId: "file-latest",
+              sizeBytes: 10,
+              dataPointId: "0x00000000000000000000000000000000000000dp",
+              version: 7,
+            }),
+          } as never,
+          auth: {} as never,
+          accessLogWriter: { write: vi.fn() },
+          serverSigner: { signRecordDataAccess },
+          serverOwner: OWNER,
+          serverAddress: "0x0000000000000000000000000000000000000ccc",
+          cloudStorageOff: () => true,
+          paymentFetch,
+        },
+        gateway: gw as never,
+        gatewayConfig: {} as never,
+        gatewayUrl: "https://gateway.test",
+      },
+    });
+
+    await expect(
+      port.authorizeBuilderRead({
+        request: new Request("http://ps.local/", {
+          headers: { "X-PAYMENT": "would-be-settled" },
+        }),
+        scope: "instagram.profile",
+      }),
+    ).rejects.toMatchObject({ code: 403, errorCode: "CLOUD_STORAGE_OFF" });
+
+    expect(signRecordDataAccess).not.toHaveBeenCalled();
+    expect(paymentFetch).not.toHaveBeenCalled();
   });
 });
 

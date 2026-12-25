@@ -1,8 +1,18 @@
 import Database from "better-sqlite3";
+import { Hono } from "hono";
 import pino from "pino";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import type { DeclarationSnapshot } from "@opendatalabs/personal-server-ts-core/pdpp";
-import type { PdppAuthRouteDeps } from "../routes/pdpp-auth.js";
+import type {
+  Grant,
+  PdppTokenContext,
+} from "@opendatalabs/personal-server-ts-core/ports";
+import { resolveReadScope } from "@opendatalabs/personal-server-ts-core/storage/pdpp-records/portable";
+import {
+  pdppAsMetadataHandler,
+  type PdppAuthRouteDeps,
+} from "../routes/pdpp-auth.js";
+import { pdppWellKnownRoutes } from "../routes/pdpp-well-known.js";
 import {
   createPdppRecordsDeps,
   legacyScopeRecords,
@@ -55,6 +65,285 @@ describe("createPdppRecordsDeps: instancesForSubject", () => {
     expect(
       createPdppRecordsDeps({ ...options, serverOwner: undefined }),
     ).toBeUndefined();
+  });
+
+  it("follows a republished declaration in owner-metadata and records reads", () => {
+    // A republish replaces the live registry's current snapshot for the
+    // source; `resolveDeclaration` is that registry's lookup. Owner stream
+    // metadata resolves through `forInstance` and a records read through
+    // `get(stream, sourceId)`, so both must drop the removed field.
+    let current: DeclarationSnapshot = {
+      ...DECLARATION,
+      streams: [
+        {
+          ...DECLARATION.streams[0]!,
+          schema: {
+            type: "object",
+            properties: { id: {}, name: {} },
+          },
+        },
+      ],
+    };
+    const auth = {
+      tokens: { resolveToken: () => ({ active: false }) },
+      resolveDeclaration: () => current,
+    } as unknown as PdppAuthRouteDeps;
+    const deps = createPdppRecordsDeps({
+      pdppAuth: auth,
+      declarations: [current],
+      db,
+      serverOwner: SERVER_OWNER,
+      resource: "https://ps.example.com",
+      replication: false,
+      logger: pino({ level: "silent" }),
+      configuredMethods: [
+        { sourceId: DECLARATION.source_id, methodId: "spotify" },
+      ],
+    })!;
+    const ownerInstance = `spotify:${SERVER_OWNER}`;
+    expect(
+      deps.declarations.forInstance(ownerInstance, "top_artists")
+        ?.declaredFields,
+    ).toEqual(["id", "name"]);
+    expect(
+      deps.declarations.get("top_artists", DECLARATION.source_id)
+        ?.declaredFields,
+    ).toEqual(["id", "name"]);
+
+    current = {
+      ...current,
+      version: "2026-08-12",
+      digest: "sha256:test-republished",
+      streams: [
+        {
+          name: "top_artists",
+          fields: ["id"],
+          primary_key: ["id"],
+          required_fields: ["id"],
+          schema: { type: "object", properties: { id: {} } },
+        },
+      ],
+    };
+
+    const ownerMetadata = deps.declarations.forInstance(
+      ownerInstance,
+      "top_artists",
+    );
+    expect(ownerMetadata?.declaredFields).toEqual(["id"]);
+    expect(ownerMetadata?.schema).toEqual({
+      type: "object",
+      properties: { id: {} },
+    });
+    expect(
+      deps.declarations.get("top_artists", DECLARATION.source_id)
+        ?.declaredFields,
+    ).toEqual(["id"]);
+    expect(deps.declarations.list()[0]?.declaredFields).toEqual(["id"]);
+  });
+
+  describe("a client read under a grant after a republish", () => {
+    const SOURCE_ID = DECLARATION.source_id;
+    const twoFields: DeclarationSnapshot = {
+      ...DECLARATION,
+      streams: [
+        {
+          ...DECLARATION.streams[0]!,
+          fields: ["id", "name"],
+          schema: { type: "object", properties: { id: {}, name: {} } },
+        },
+      ],
+    };
+    // Republish that removes `name`.
+    const withoutName: DeclarationSnapshot = {
+      ...twoFields,
+      version: "2026-08-12",
+      digest: "sha256:republished-without-name",
+      streams: [
+        {
+          ...twoFields.streams[0]!,
+          fields: ["id"],
+          schema: { type: "object", properties: { id: {} } },
+        },
+      ],
+    };
+    // Republish that adds `email` and makes it schema-required.
+    const withEmail: DeclarationSnapshot = {
+      ...twoFields,
+      version: "2026-08-12",
+      digest: "sha256:republished-with-email",
+      streams: [
+        {
+          ...twoFields.streams[0]!,
+          fields: ["id", "name", "email"],
+          required_fields: ["id", "email"],
+          schema: {
+            type: "object",
+            properties: { id: {}, name: {}, email: {} },
+          },
+        },
+      ],
+    };
+
+    let db: Database.Database;
+    beforeEach(() => {
+      db = new Database(":memory:");
+    });
+    afterEach(() => db.close());
+
+    function setup() {
+      let current = twoFields;
+      const deps = createPdppRecordsDeps({
+        pdppAuth: {
+          tokens: { resolveToken: () => ({ active: false }) },
+          resolveDeclaration: () => current,
+        } as unknown as PdppAuthRouteDeps,
+        declarations: [twoFields],
+        db,
+        serverOwner: SERVER_OWNER,
+        resource: "https://ps.example.com",
+        replication: false,
+        logger: pino({ level: "silent" }),
+        configuredMethods: [{ sourceId: SOURCE_ID, methodId: "spotify" }],
+      })!;
+      const contextFor = (version: Grant["version"]): PdppTokenContext => ({
+        active: true,
+        tokenKind: "client",
+        subjectId: SERVER_OWNER,
+        grant: {
+          version,
+          grant_id: "grant_1",
+          issued_at: "2026-08-11T00:00:00Z",
+          subject: { id: SERVER_OWNER },
+          client: { client_id: "client_1" },
+          source: { kind: "connector", id: SOURCE_ID },
+          source_declaration: { version: twoFields.version },
+          purpose_code: "test",
+          access_mode: "continuous",
+          streams: [
+            {
+              name: "top_artists",
+              instance_ids: [`spotify:${SERVER_OWNER}`],
+              fields: ["id", "name"],
+              required_fields: ["id"],
+            },
+          ],
+        },
+      });
+      const scopeFor = (context: PdppTokenContext, requested?: string[]) =>
+        resolveReadScope(
+          context,
+          "top_artists",
+          () => deps.declarations.get("top_artists", SOURCE_ID),
+          requested,
+        );
+      return {
+        deps,
+        contextFor,
+        scopeFor,
+        republish: (next: DeclarationSnapshot) => {
+          current = next;
+        },
+      };
+    }
+
+    it("serves the granted projection when the republish removes a granted field (v0.1 grant)", () => {
+      const t = setup();
+      const ctx = t.contextFor("0.1.0");
+      expect(t.scopeFor(ctx).fields).toEqual(["id", "name"]);
+
+      t.republish(withoutName);
+
+      // The owner follows the current declaration (spec-core §5)...
+      expect(
+        t.deps.declarations.forInstance(
+          `spotify:${SERVER_OWNER}`,
+          "top_artists",
+        )?.declaredFields,
+      ).toEqual(["id"]);
+      // ...the client keeps exactly the grant: neither widened nor re-projected.
+      expect(t.scopeFor(ctx).fields).toEqual(["id", "name"]);
+      expect(t.scopeFor(ctx, ["name"]).fields).toEqual(["name", "id"]);
+    });
+
+    it("refuses a v0.2 grant naming a field the republish removed, rather than re-projecting", () => {
+      const t = setup();
+      const ctx = t.contextFor("0.2.0");
+      expect(t.scopeFor(ctx).fields).toEqual(["id", "name"]);
+
+      t.republish(withoutName);
+
+      expect(() => t.scopeFor(ctx)).toThrowError(
+        expect.objectContaining({ code: "disclosure_unavailable" }),
+      );
+    });
+
+    it.each(["0.1.0", "0.2.0"] as const)(
+      "does not let a %s grant read a field the republish adds",
+      (version) => {
+        const t = setup();
+        const ctx = t.contextFor(version);
+
+        t.republish(withEmail);
+
+        // The owner sees the new field...
+        expect(
+          t.deps.declarations.forInstance(
+            `spotify:${SERVER_OWNER}`,
+            "top_artists",
+          )?.declaredFields,
+        ).toEqual(["id", "name", "email"]);
+        // ...the client's projection is unchanged, including when the new
+        // schema-required field would otherwise join a sparse read.
+        expect(t.scopeFor(ctx).fields).toEqual(["id", "name"]);
+        expect(t.scopeFor(ctx, ["id"]).fields).toEqual(["id"]);
+        expect(() => t.scopeFor(ctx, ["email"])).toThrowError(
+          expect.objectContaining({ code: "field_not_granted" }),
+        );
+      },
+    );
+  });
+
+  it("publishes protected-resource metadata that follows a late origin change and agrees with the AS issuer", async () => {
+    // Desktop boots on its local origin, then the tunnel replaces it. The
+    // RFC 9728 document must name the origin a client fetched it from, and
+    // its authorization server must be the issuer the AS metadata names.
+    let origin = "http://localhost:8080";
+    const deps = createPdppRecordsDeps({
+      pdppAuth: fakePdppAuth(),
+      declarations: [DECLARATION],
+      db,
+      serverOwner: SERVER_OWNER,
+      resource: () => origin,
+      replication: false,
+      logger: pino({ level: "silent" }),
+      configuredMethods: [
+        { sourceId: DECLARATION.source_id, methodId: "spotify" },
+      ],
+    })!;
+    const app = new Hono();
+    app.route(
+      "/.well-known",
+      pdppWellKnownRoutes({
+        resource: deps.resource,
+        coreQueryBase: "/v1",
+        authorizationServers: deps.authorizationServers,
+      }),
+    );
+    app.get(
+      "/.well-known/oauth-authorization-server/pdpp/v1",
+      pdppAsMetadataHandler(() => origin),
+    );
+
+    origin = "https://0xabc.server.vana.org";
+    const prm = await (
+      await app.request("/.well-known/oauth-protected-resource")
+    ).json();
+    const as = await (
+      await app.request("/.well-known/oauth-authorization-server/pdpp/v1")
+    ).json();
+    expect(prm.resource).toBe("https://0xabc.server.vana.org");
+    expect(prm.authorization_servers).toEqual([as.issuer]);
+    expect(as.issuer).toBe("https://0xabc.server.vana.org/pdpp/v1");
   });
 
   it("does not mount record services when retained sources declare no streams", () => {

@@ -20,6 +20,7 @@ import type {
 } from "../storage/blocks/index.js";
 import type {
   IndexEntry,
+  LegacyPrecondition,
   NewIndexEntry,
   ScopeSummary,
 } from "../storage/index/types.js";
@@ -120,6 +121,8 @@ export type VersionCommit =
         producer?: "pdpp-projector" | "pdpp-import-projection";
         producerProvenance?: string;
       };
+      /** Once aborted, nothing is stored. Checked when the write begins. */
+      signal?: AbortSignal;
     };
 
 export type VersionCommitResult =
@@ -284,9 +287,9 @@ export interface DataStoragePort extends RuntimeStoragePort {
   commitEnvelope?(
     envelope: DataFileEnvelope,
     entry: Omit<NewIndexEntry, "path" | "sizeBytes"> & { sizeBytes?: number },
-    precondition?: { kind: "none" } | { kind: "match"; version: number },
+    precondition?: LegacyPrecondition,
   ): Promise<
-    | { ok: true; writeResult: WriteResult }
+    | { ok: true; writeResult: WriteResult; indexedEntry?: IndexEntry }
     | {
         ok: false;
         currentVersion: number | null;
@@ -308,7 +311,7 @@ export interface DataStoragePort extends RuntimeStoragePort {
    * The per-scope first-seen ledger (see `additions/first-added.ts`), or null
    * when none is stored. A sidecar derived from the scope's stored versions:
    * it is not a version, never appears in the index or a listing, is never
-   * uploaded by sync and is never served by a data, block, MCP, job or
+   * uploaded by sync and is never served by a data, block, MCP or
    * derivative read. Opaque to storage; callers validate it on read.
    */
   readFirstSeenLedger?(scope: string): Promise<unknown | null>;
@@ -321,10 +324,12 @@ export interface DataStoragePort extends RuntimeStoragePort {
    * `IngestPersistedError` when the blob is written but the row is not. Optional:
    * a storage without it gets `writeEnvelope` then `insertEntry`, which can
    * leave a row with no blob between the two calls.
+   * `requireUnusedSlot` checks the path before touching its blob.
    */
   writeEnvelopeAndIndex?(
     envelope: DataFileEnvelope,
     entry: Omit<NewIndexEntry, "path" | "sizeBytes"> & { sizeBytes?: number },
+    options?: { requireUnusedSlot?: boolean },
   ): Promise<IndexEntry>;
   insertEntry(entry: NewIndexEntry): IndexEntry | Promise<IndexEntry>;
   updateFileId(path: string, fileId: string): boolean | Promise<boolean>;
@@ -435,6 +440,8 @@ export interface DataPointFeedListOptions extends ListDataPointsOptions {
    * would be re-uploaded and resurrect the point.
    */
   includeDeleted?: boolean;
+  /** Ends the request with the caller that waits for it. */
+  signal?: AbortSignal;
 }
 
 export interface DataPointFeedListResult {

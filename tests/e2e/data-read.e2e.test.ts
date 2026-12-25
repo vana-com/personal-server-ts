@@ -23,8 +23,7 @@ describe("Data read endpoint (e2e)", () => {
     });
 
     // A builder lists only the scopes its grant from the owner covers.
-    const health = await fetch(`${server.url}/health`);
-    const owner = (await health.json()).owner as string;
+    const owner = server.serverOwner!;
     gateway.setGrant(LIST_GRANT_ID, {
       id: LIST_GRANT_ID,
       grantorAddress: owner,

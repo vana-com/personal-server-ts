@@ -21,7 +21,7 @@ const fixture = JSON.parse(bytes.toString()) as {
   }[];
 };
 const SHA256 =
-  "6fecd54672fce78b93812110461de465d4e34a5adbdb9f2b9798c9b2f4c8256b";
+  "38ae4e89e48a3df828ed4f420b0ee224be351de8e01dd51ce01e40344b5ed863";
 
 it("pins all 18 historical producer cases and #560 cases 1-5", () => {
   expect(createHash("sha256").update(bytes).digest("hex")).toBe(SHA256);
@@ -65,7 +65,7 @@ it.each(["failed", "cancelled", "retry_pending"] as const)(
         coverageStrategy: "full_inventory",
         semantics: "mutable_state",
         outcome,
-        collectionMode: "full_refresh",
+        streamMode: "full_refresh",
         coveredStreams: ["items"],
         provenFullStreams: ["items"],
       }),
@@ -79,7 +79,7 @@ it("requires the same stream in both coverage and this run's proof", () => {
     coverageStrategy: "full_inventory",
     semantics: "mutable_state",
     outcome: "partial",
-    collectionMode: "full_refresh",
+    streamMode: "full_refresh",
     coveredStreams: ["items"],
     provenFullStreams: ["other"],
   };

@@ -35,9 +35,9 @@ import {
   revokeMcpConnection,
   toMcpScopeAccessRequestView,
   toMcpConnectionView,
+  withoutUnapprovedScopes,
   DEFAULT_MCP_GRANT_TTL_SECONDS,
   mcpGrantDefaultExpiry,
-  isGrantExpired,
   liveMcpGrants,
 } from "./connection-api.js";
 import { MCP_REFRESH_TTL_MS, MCP_TOKEN_TTL_MS } from "./token-expiry.js";
@@ -670,6 +670,7 @@ describe("mcp/connection-api scope request answers", () => {
   function liveGrant(overrides: Record<string, unknown> = {}) {
     return {
       id: "0xgrant1",
+      granteeId: "0xbuilder",
       scopes: ["instagram.profile"],
       grantVersion: "3",
       expiresAt: null,
@@ -1223,6 +1224,93 @@ describe("mcp/connection-api scope request answers", () => {
     });
   });
 
+  it("never takes a held scope when the owner declines it on Desktop or PS-Lite", async () => {
+    const { store, id } = await connectionWithRequest();
+    // The Gateway did not answer, so a scope the client holds was asked for.
+    await requestMcpScopeAccess(
+      {
+        connectionId: id,
+        scopes: ["instagram.profile"],
+        liveGrants: [],
+      },
+      { store },
+    );
+    const denied = await denyMcpScopeAccessRequest(
+      { connectionId: id },
+      { store },
+    );
+    expect(denied.scopeAccessDecision?.deniedScopes).toContain(
+      "instagram.profile",
+    );
+    expect(denied.grants).toEqual([
+      { grantId: "0xgrant1", scopes: ["instagram.profile"] },
+    ]);
+  });
+
+  it("answers requests on Desktop and PS-Lite without the always-on rules", async () => {
+    const { store, id } = await connectionWithRequest();
+    const ask = async (scopes: string[], reason: string, at: string) => {
+      const { connection } = await requestMcpScopeAccess(
+        { connectionId: id, scopes, reason },
+        { store, now: () => new Date(at) },
+      );
+      return connection.scopeAccessRequest;
+    };
+    const scopes = ["chatgpt.conversations", "spotify.profile"];
+    const repeatedAt = "2027-01-01T00:00:00.000Z";
+    expect(await ask(scopes, "Other words.", repeatedAt)).toMatchObject({
+      reason: "Other words.",
+      requestedAt: repeatedAt,
+    });
+    await denyMcpScopeAccessRequest({ connectionId: id }, { store });
+    await ask(["reddit.profile"], "More.", REQUESTED_AT);
+    const { scopeAccessDecision } = await denyMcpScopeAccessRequest(
+      { connectionId: id },
+      { store },
+    );
+    expect(scopeAccessDecision).toMatchObject({
+      deniedScopes: ["reddit.profile"],
+      requestedAt: REQUESTED_AT,
+    });
+    const approved = await approveMcpConnection(
+      {
+        connectionId: id,
+        grants: [
+          { grantId: "0xgrant1", scopes: ["instagram.profile"] },
+          { grantId: "0xgrant2", scopes: ["reddit.profile"] },
+        ],
+      },
+      { store },
+    );
+    expect(approved.scopeAccessDecision).toEqual(scopeAccessDecision);
+  });
+
+  it("keeps out what a host that records no decisions left on the connection", async () => {
+    const { store, id } = await connectionWithRequest();
+    // It kept a scope the owner had removed, and that the client asked for.
+    await store.mutate(id, (record) => ({
+      ...record,
+      grants: [
+        {
+          grantId: "0xgrant1",
+          scopes: ["instagram.profile", "spotify.profile", "chatgpt.*"],
+        },
+      ],
+    }));
+    const readable = async () => {
+      const record = (await store.getById(id))!;
+      return withoutUnapprovedScopes(record.grants, record);
+    };
+    const kept = [{ grantId: "0xgrant1", scopes: ["instagram.profile"] }];
+    expect(await readable()).toEqual(kept);
+    const denied = await denyMcpScopeAccessRequest(
+      { connectionId: id },
+      { store, isAlwaysOn: true },
+    );
+    expect(denied.grants[0]!.scopes).not.toContain("spotify.profile");
+    expect(await readable()).toEqual(kept);
+  });
+
   it("refuses to answer when nothing is pending", async () => {
     const { store, id } = await connectionWithRequest();
     await denyMcpScopeAccessRequest({ connectionId: id }, { store });
@@ -1373,6 +1461,7 @@ describe("mcp/connection-api scope request read token", () => {
   const T0 = new Date("2026-10-07T10:00:00.000Z");
   const grantState = (overrides: Record<string, unknown> = {}) => ({
     id: "g1",
+    granteeId: "0xbuilder",
     scopes: ["instagram.profile"],
     grantVersion: "1",
     expiresAt: null,
@@ -1918,6 +2007,7 @@ describe("mcp/connection-api grants never resurrect and never store a bare wildc
         getBuilder: vi.fn(async () => ({ id: "0xbuilder" })),
         getGrant: vi.fn(async () => ({
           id: "g-old",
+          granteeId: "0xbuilder",
           scopes: ["youtube.history"],
           grantVersion: "3",
           expiresAt: null,
@@ -1984,34 +2074,5 @@ describe("mcp/connection-api narrowGrants", () => {
     const out = narrowGrants(stored, live);
     expect(out.flatMap((grant) => grant.scopes)).toEqual(expected ?? []);
     expect(out).toHaveLength(expected ? 1 : 0);
-  });
-});
-
-describe("mcp/connection-api isGrantExpired", () => {
-  const NOW = 1_800_000_000;
-  it.each([
-    ["", true],
-    ["abc", true],
-    ["2026", true],
-    ["1731300000000", true],
-    ["Infinity", true],
-    ["9".repeat(400), true],
-    ["2020-01-01T00:00:00Z", true],
-    ["2020-01-01", true],
-    ["2030-01-01T00:00:00Z", false],
-    ["2030-01-01T00:00:00.500+02:00", false],
-    ["0", false],
-    [null, false],
-    [undefined, false],
-    ["1900000000", false],
-    ["1700000000", true],
-    [1900000000, true],
-    [Number.NaN, true],
-  ])("expiresAt %j is expired: %s", (expiresAt, expired) => {
-    expect(isGrantExpired({ expiresAt } as never, NOW)).toBe(expired);
-  });
-
-  it("keeps the gateway's expired flag authoritative", () => {
-    expect(isGrantExpired({ expired: true, expiresAt: null }, NOW)).toBe(true);
   });
 });

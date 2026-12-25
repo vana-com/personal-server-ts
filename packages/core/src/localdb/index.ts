@@ -1,4 +1,10 @@
-export type { SqlDriver, SqlReader, SqlStatement, SqlValue } from "./driver.js";
+export type {
+  LogPublicationTiming,
+  SqlDriver,
+  SqlReader,
+  SqlStatement,
+  SqlValue,
+} from "./driver.js";
 export { readerOf } from "./driver.js";
 export { localDatabaseName } from "./name.js";
 export { LocalDbTooNew, migrate } from "./migrate.js";
@@ -19,7 +25,8 @@ export {
 } from "./open.js";
 export { connectionQueue, type OperationKind } from "./queue.js";
 export type { ConnectionQueue, ConnectionRow, LocalSyncDeps } from "./deps.js";
-export { bootstrapConnections, syncBeforeBegin } from "./bootstrap.js";
+export { syncBeforeBegin } from "./sync-before-begin.js";
+export { bootstrapConnections } from "./bootstrap.js";
 export { checkRunFence, type FencePoint, type FenceTrip } from "./fence.js";
 export { createRunIntakeStore, type RunIntakeStore } from "./run-intake.js";
 export { createRunEndStore, type RunEndStore } from "./run-end.js";
@@ -28,14 +35,14 @@ export {
   replaceMayApply,
   type ReplaceInput,
 } from "./replace.js";
-export { applyConnection } from "./apply.js";
+export { applyConnection } from "./device-apply.js";
 export {
   leavesUnconfirmed,
   type PublishResult,
   type PublicationReceipt,
 } from "./publish.js";
+export { applyLog } from "./device-log-apply.js";
 export {
-  applyLog,
   LogDivergedError,
   applySegmentOperations,
   applySnapshotPart,
@@ -50,6 +57,7 @@ export {
   type CycleScope,
   type FailedStream,
 } from "./cycle.js";
+export type { FailedUpload, FailedUploadReason } from "./failed-uploads.js";
 export { UpdateRequiredError } from "./update-required.js";
 export { purgeConnection } from "./purge.js";
 export {
@@ -107,13 +115,13 @@ export {
   type RecordQuery,
   type StoredRecord,
 } from "./query.js";
-export {
-  createLocalResolver,
-  type LocalResolver,
-  type LocalAliasTarget,
-  type LocalAliasRecord,
-  type AliasScopes,
-  type AliasTargets,
+export { createLocalResolver } from "./device-resolve.js";
+export type {
+  LocalResolver,
+  LocalAliasTarget,
+  LocalAliasRecord,
+  AliasScopes,
+  AliasTargets,
 } from "./resolve.js";
 export {
   createLocalListing,
@@ -121,6 +129,10 @@ export {
   type LocalListing,
 } from "./listing.js";
 export { createLocalSync, type LocalSync } from "./sync.js";
+export {
+  createSaveWorkAdmission,
+  type SaveWorkAdmission,
+} from "./save-work-admission.js";
 export { sweepAliasSpool } from "./alias-projection.js";
 export {
   createViewChanges,
@@ -149,6 +161,10 @@ export {
   createLinkedRecordQuery,
   type ConnectionLink,
 } from "./connection-link.js";
+export {
+  witnessLocalStream,
+  type LocalStreamWitnessResult,
+} from "./declaration-witness.js";
 // PS-3 interface-only ports (F.2-F.5). Existing exports are unchanged.
 export type * from "./legacy-import-types.js";
 export * from "./import-ledger.js";
@@ -178,3 +194,12 @@ export {
   type RetirementRows,
   type RetirementAuthority,
 } from "./legacy-retire-pipeline.js";
+export * from "./owner-delete.js";
+export {
+  createSourceDeleteAdmission,
+  SourceWriteFencedError,
+  type SourceDeleteAdmission,
+  type SourceDeleteIntent,
+  type SourceDeleteJournal,
+} from "./source-delete-admission.js";
+export { bumpDeleteEpoch } from "./delete-epoch.js";

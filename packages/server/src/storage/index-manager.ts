@@ -11,12 +11,17 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { fsyncDirectorySync } from "./fsync.js";
 import type {
   IndexEntry,
   IndexListOptions,
   NewIndexEntry,
   ScopeSummary,
 } from "@opendatalabs/personal-server-ts-core/storage/index";
+import {
+  VersionSlotTakenError,
+  type LegacyPrecondition,
+} from "@opendatalabs/personal-server-ts-core/contracts";
 import type { LegacyWriteHold } from "@opendatalabs/personal-server-ts-core/storage/legacy-write-seal";
 
 export interface IndexManager {
@@ -28,7 +33,7 @@ export interface IndexManager {
   insertIfCurrent(
     hold: LegacyWriteHold,
     entry: NewIndexEntry,
-    precondition?: { kind: "none" } | { kind: "match"; version: number },
+    precondition?: LegacyPrecondition,
   ):
     | { ok: true; entry: IndexEntry }
     | {
@@ -156,12 +161,7 @@ export function createIndexManager(
   const historyUnknownPath = options?.historyUnknownPath;
   if (revisionJournalDir) {
     mkdirSync(revisionJournalDir, { recursive: true });
-    const parent = openSync(dirname(revisionJournalDir), "r");
-    try {
-      fsyncSync(parent);
-    } finally {
-      closeSync(parent);
-    }
+    fsyncDirectorySync(dirname(revisionJournalDir));
   }
 
   const journalPath = (scope: string): string =>
@@ -211,12 +211,7 @@ export function createIndexManager(
       closeSync(file);
     }
     renameSync(staged, path);
-    const dir = openSync(revisionJournalDir, "r");
-    try {
-      fsyncSync(dir);
-    } finally {
-      closeSync(dir);
-    }
+    fsyncDirectorySync(revisionJournalDir);
   };
   const reserveMarker = (path: string, content: string): void => {
     if (!revisionJournalDir) return;
@@ -230,12 +225,7 @@ export function createIndexManager(
       closeSync(file);
     }
     renameSync(staged, path);
-    const dir = openSync(revisionJournalDir, "r");
-    try {
-      fsyncSync(dir);
-    } finally {
-      closeSync(dir);
-    }
+    fsyncDirectorySync(revisionJournalDir);
   };
   const reserveClosedMarker = (scope: string): void => {
     if (revisionJournalDir) reserveMarker(closedMarkerPath(scope), "closed\n");
@@ -246,12 +236,7 @@ export function createIndexManager(
   const removeOpenMarker = (scope: string): void => {
     if (!revisionJournalDir || !markerExists(openMarkerPath(scope))) return;
     unlinkSync(openMarkerPath(scope));
-    const dir = openSync(revisionJournalDir, "r");
-    try {
-      fsyncSync(dir);
-    } finally {
-      closeSync(dir);
-    }
+    fsyncDirectorySync(revisionJournalDir);
   };
   const hasTrustedRevisionJournal = (scope: string): boolean =>
     !!revisionJournalDir &&
@@ -469,10 +454,7 @@ export function createIndexManager(
     return rowToEntry(row);
   };
   const insertIfCurrentTransaction = db.transaction(
-    (
-      entry: NewIndexEntry,
-      precondition?: { kind: "none" } | { kind: "match"; version: number },
-    ) => {
+    (entry: NewIndexEntry, precondition?: LegacyPrecondition) => {
       const current = currentForWriteStmt.get({ scope: entry.scope }) as
         | {
             cas_revision: number | null;
@@ -511,6 +493,12 @@ export function createIndexManager(
           currentProducer: current?.producer ?? null,
         };
       }
+      if (
+        precondition?.kind === "slot-empty" &&
+        findByPathStmt.get({ path: entry.path })
+      ) {
+        throw new VersionSlotTakenError();
+      }
       reserveOpenMarker(entry.scope);
       return { ok: true as const, entry: insertRow(entry) };
     },
@@ -519,13 +507,16 @@ export function createIndexManager(
   // The `hold` parameters are compile-time proof that the caller is inside the
   // legacy-write seal; the row insert itself needs nothing from them.
   const manager: IndexManager = {
-    insert(_hold, entry) {
+    insert(hold, entry) {
+      hold.checkScope(entry.scope);
       const result = insertIfCurrentTransaction(entry);
       if (!result.ok) throw new Error("Unconditional insert was rejected");
       return result.entry;
     },
-    insertIfCurrent: (_hold, entry, precondition) =>
-      insertIfCurrentTransaction(entry, precondition),
+    insertIfCurrent(hold, entry, precondition) {
+      hold.checkScope(entry.scope);
+      return insertIfCurrentTransaction(entry, precondition);
+    },
     closeScopeForWrites(scope) {
       ensureScopeRevisionStmt.run({ scope });
       // Durable fail-closed marker. There is no HTTP reset path; clearing this
@@ -537,7 +528,8 @@ export function createIndexManager(
       closeScopeForWritesStmt.run({ scope });
     },
     hasTrustedRevisionJournal,
-    insertRecovered(_hold, entry) {
+    insertRecovered(hold, entry) {
+      hold.checkScope(entry.scope);
       return insertRow(entry);
     },
 

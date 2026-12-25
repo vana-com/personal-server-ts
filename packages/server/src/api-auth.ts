@@ -195,10 +195,6 @@ export function createServerApiAuth(
       throw pdppBridgeError(
         "PDPP_OWNER_BEARER_FOREIGN",
         "PDPP owner bearer token belongs to a different subject",
-        {
-          subjectId: context.subjectId,
-          expectedSubjectId: bridge.ownerSubjectId,
-        },
       );
     }
 

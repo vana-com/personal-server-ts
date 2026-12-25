@@ -3,6 +3,7 @@ import type {
   Builder,
   GatewayGrantResponse,
 } from "@opendatalabs/vana-sdk/browser";
+import { ScopeMismatchError } from "../errors/catalog.js";
 import {
   resolveDataListGrantScopes,
   verifyDataReadPolicy,
@@ -57,6 +58,54 @@ function makeGrant(
 }
 
 describe("verifyDataReadPolicy", () => {
+  async function verifyAuditGrant(
+    grant: GatewayGrantResponse,
+    requestedScope = "instagram.profile",
+  ) {
+    return verifyDataReadPolicy(
+      {
+        signer: BUILDER_ADDRESS,
+        grantId: grant.id,
+        requestedScope,
+        serverOwner: "0xOwner",
+      },
+      {
+        authSessionVerifier: { getBuilder: async () => builder },
+        grantVerifier: { getGrant: async () => grant },
+      },
+    );
+  }
+
+  it.each(["*", "vana.*", "write:*"])(
+    "denies %s as a requested read scope",
+    async (requestedScope) => {
+      await expect(
+        verifyAuditGrant(makeGrant({ scopes: ["*"] }), requestedScope),
+      ).rejects.toMatchObject({ errorCode: "SCOPE_MISMATCH" });
+    },
+  );
+
+  it.each(["", " ", "-1", undefined])(
+    "denies malformed or missing read expiry %s",
+    async (expiresAt) => {
+      const grant = { ...makeGrant(), expiresAt } as GatewayGrantResponse;
+      if (expiresAt === undefined) Reflect.deleteProperty(grant, "expiresAt");
+      await expect(verifyAuditGrant(grant)).rejects.toMatchObject({
+        errorCode: "SCOPE_MISMATCH",
+      });
+    },
+  );
+
+  it("reports malformed gateway grant rows as 502 during read", async () => {
+    const grant = {
+      ...makeGrant(),
+      granteeId: 123,
+    } as unknown as GatewayGrantResponse;
+    await expect(verifyAuditGrant(grant)).rejects.toMatchObject({
+      errorCode: "BAD_GATEWAY",
+    });
+  });
+
   it("returns the grant after builder, grant, scope, expiry, revocation pass", async () => {
     // Payment gating is now enforced by the X402 layer on the GET handler,
     // not by the data-read policy. The policy returns the grant once the
@@ -209,6 +258,28 @@ describe("verifyDataReadPolicy", () => {
               }),
             ),
           },
+        },
+      ),
+    ).rejects.toMatchObject({ errorCode: "GRANT_EXPIRED" });
+  });
+
+  it("rejects a grant at its exact read deadline", async () => {
+    const expiresAt = "2026-12-03T12:00:00.321Z";
+    using _now = vi.spyOn(Date, "now").mockReturnValue(Date.parse(expiresAt));
+    const grant = makeGrant({ expiresAt });
+    await expect(
+      verifyDataReadPolicy(
+        {
+          signer: BUILDER_ADDRESS,
+          grantId: grant.id,
+          requestedScope: "instagram.profile",
+          serverOwner: "0xOwner",
+        },
+        {
+          authSessionVerifier: {
+            getBuilder: vi.fn().mockResolvedValue(builder),
+          },
+          grantVerifier: { getGrant: vi.fn().mockResolvedValue(grant) },
         },
       ),
     ).rejects.toMatchObject({ errorCode: "GRANT_EXPIRED" });
@@ -573,5 +644,41 @@ describe("resolveDataListGrantScopes", () => {
     await expect(
       resolveDataListGrantScopes(input, portsWith([])),
     ).resolves.toEqual([]);
+  });
+});
+
+/**
+ * Review N2 (design 2): a gateway-paid read authorizes payment only. The
+ * bytes of a legacy or stream-sync scope are released by this PS's
+ * `/v1/data/:scope` (and MCP) read path, which requires the chain
+ * slot to list the requested scope itself (or a wildcard covering it). A
+ * PDPP fingerprint entry never covers a scope name, so a slot holding only
+ * PDPP entries releases nothing on this path; PDPP data is served only by
+ * the PDPP record and blob routes, under the client token's grant.
+ */
+describe("verifyDataReadPolicy under a design-2 slot (N2)", () => {
+  const entry = `pdpp:sha256:${"a".repeat(64)}`;
+  it.each([
+    "spotify.profile",
+    "pdpp.spotify~.top_artists",
+    "pdpp.spotify.top_artists",
+  ])("refuses %s when the slot lists only PDPP entries", async (scope) => {
+    const grant = makeGrant({ scopes: [entry] });
+    await expect(
+      verifyDataReadPolicy(
+        {
+          signer: BUILDER_ADDRESS,
+          grantId: grant.id,
+          requestedScope: scope,
+          serverOwner: "0xOwner",
+        },
+        {
+          authSessionVerifier: {
+            getBuilder: vi.fn().mockResolvedValue(builder),
+          },
+          grantVerifier: { getGrant: vi.fn().mockResolvedValue(grant) },
+        },
+      ),
+    ).rejects.toBeInstanceOf(ScopeMismatchError);
   });
 });

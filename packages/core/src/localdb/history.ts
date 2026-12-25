@@ -5,9 +5,15 @@ import {
   bucketAdditionsByLocalDay,
   type AdditionsSummary,
 } from "../additions/summary.js";
+import {
+  parseScope,
+  SCOPE_PREFIX,
+} from "@opendatalabs/personal-server-ts-stream-sync";
+import type { StreamScopeResolver } from "../stream-sync-read/scope-resolution.js";
 import { ProtocolError } from "../errors/catalog.js";
-import type { LocalSyncDeps } from "./deps.js";
+import type { LocalReadDeps } from "./deps.js";
 import { readerOf } from "./driver.js";
+import { EFFECTIVE_LOCAL_HEADS, READABLE_STREAM_STATE } from "./local-heads.js";
 import {
   chooseCandidate,
   connectionsOf,
@@ -120,13 +126,14 @@ const trackedSince = (counts: Counts): string | null =>
   counts.first === null ? null : new Date(counts.first).toISOString();
 
 export function createLocalHistory(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   options: {
     /** Registry freshness is not persisted by the current local database schema. */
     readonly behind?: (connectionId: string) => boolean;
     /** The host's legacy alias ports; the ones the read route resolves with. */
     readonly aliasScopes?: AliasScopes;
     readonly aliasTargets?: AliasTargets;
+    readonly streamScopes?: () => StreamScopeResolver;
   },
 ): LocalHistory {
   // Every history read is a query: it takes the read connection.
@@ -143,24 +150,44 @@ export function createLocalHistory(
    * The stream a history route reads for `scope`. A legacy alias reads the
    * stream its read serves, from the connection its read picks: the same name
    * rule and the same selection (`read-selection.ts`) as the resolver. Any
-   * other name is `<connector>[~<ns>].<stream>`, with or without `pdpp.`.
+   * other name is a logical stream read or an exact physical scope, with or without `pdpp.`.
    */
   async function locate(scope: string): Promise<Located> {
+    const names = new Set(options.aliasScopes?.() ?? []);
+    if (!names.has(scope)) {
+      const qualified = scope.startsWith(SCOPE_PREFIX)
+        ? scope
+        : SCOPE_PREFIX + scope;
+      const stored = parseScope(qualified);
+      if (stored?.kind === "stream") return stored;
+      scope = qualified;
+    }
     const targets = targetsForScope(
       scope,
-      new Set(options.aliasScopes?.() ?? []),
+      names,
       options.aliasTargets,
-    ).filter((target) => target.alias);
-    if (targets.length === 0) {
-      const name = scope.startsWith("pdpp.") ? scope.slice(5) : scope;
-      const match = /^([^.~]+)(?:~([a-f0-9]{16}|))?\.(.+)$/.exec(name);
-      return match
-        ? { connector: match[1]!, ns: match[2] ?? "", stream: match[3]! }
-        : { gone: "not_found" };
+      options.streamScopes?.(),
+    );
+    let eligible = targets;
+    const [native, ...aliases] = targets;
+    if (native && !native.alias) {
+      // Existing native connectors use the default namespace and keep
+      // their history semantics, including deleted and incomplete heads.
+      if (
+        aliases.length === 0 ||
+        (await connectionsOf(reads, native.connector)).length > 0
+      ) {
+        return {
+          connector: native.connector,
+          stream: native.streams[0]!,
+          ns: "",
+        };
+      }
+      eligible = aliases;
     }
     const picks: Candidate[] = [];
     let sawDeleted = false;
-    for (const target of targets) {
+    for (const target of eligible) {
       const rows = await connectionsOf(reads, target.connector);
       sawDeleted ||= rows.some(
         (c) => c.control_state === "deleted" || c.deleted_at !== null,
@@ -217,7 +244,7 @@ export function createLocalHistory(
 SELECT c.connection_id, c.connector, s.stream, NULL AS first_o,
        0 AS row_count, s.head_version
 FROM connections c
-LEFT JOIN stream_state s ON s.connection_id = c.connection_id
+LEFT JOIN ${READABLE_STREAM_STATE} s ON s.connection_id = c.connection_id
 WHERE ${effectiveControl("c")} = 'active'
 UNION ALL
 SELECT c.connection_id, c.connector, r.stream, r.first_o,
@@ -333,17 +360,22 @@ GROUP BY c.connection_id, c.connector, r.stream, r.first_o`);
                   s.head_version, s.last_delete_version
            FROM (SELECT * FROM connections WHERE connector = ? AND ns = ?
                  ORDER BY connection_id LIMIT 1) c
-           LEFT JOIN stream_state s ON s.connection_id = c.connection_id
+           LEFT JOIN ${READABLE_STREAM_STATE} s ON s.connection_id = c.connection_id
              AND s.stream = ?
          )
-         SELECT c.control_state, c.head_version, v.observed_at, v.version
+         SELECT c.control_state, c.head_version,
+                COALESCE(l.observed_at, v.observed_at) AS observed_at,
+                COALESCE(l.version, v.version) AS version
          FROM context c LEFT JOIN stream_versions v
            ON v.connection_id = c.connection_id AND v.stream = ?
           AND c.control_state = 'active' AND v.generation = c.generation
           AND v.version > c.last_delete_version
           AND v.kind IN ('published', 'applied')
-          AND v.version = c.head_version`,
-        [connector, ns, stream, stream],
+          AND v.version = c.head_version
+         LEFT JOIN ${EFFECTIVE_LOCAL_HEADS} l
+           ON l.connection_id = c.connection_id AND l.stream = ?
+          AND c.control_state = 'active'`,
+        [connector, ns, stream, stream, stream],
       );
       if (row?.control_state === "deleted") {
         return { ok: false, reason: "deleted" };
@@ -386,10 +418,11 @@ GROUP BY c.connection_id, c.connector, r.stream, r.first_o`);
         control_state: string;
         version: number | null;
       }>(
-        `SELECT ${effectiveControl("c")} AS control_state, v.version
+        `SELECT ${effectiveControl("c")} AS control_state,
+                COALESCE(v.version, l.version) AS version
          FROM (SELECT * FROM connections WHERE connector = ? AND ns = ?
                ORDER BY connection_id LIMIT 1) c
-         LEFT JOIN stream_state s ON s.connection_id = c.connection_id
+         LEFT JOIN ${READABLE_STREAM_STATE} s ON s.connection_id = c.connection_id
            AND s.stream = ?
          LEFT JOIN stream_versions v ON v.connection_id = c.connection_id
            AND v.stream = s.stream AND v.generation = c.generation
@@ -397,8 +430,18 @@ GROUP BY c.connection_id, c.connector, r.stream, r.first_o`);
            AND v.version = COALESCE(?, s.head_version)
            AND v.version > s.last_delete_version
            AND v.kind IN ('published', 'applied')
-           AND (? IS NOT NULL OR s.head_generation = c.generation)`,
-        [connector, ns, stream, version ?? null, version ?? null],
+           AND (? IS NOT NULL OR s.head_generation = c.generation)
+         LEFT JOIN ${EFFECTIVE_LOCAL_HEADS} l ON l.connection_id = c.connection_id
+           AND l.stream = s.stream AND ${effectiveControl("c")} = 'active'
+           AND l.version = COALESCE(?, s.head_version)`,
+        [
+          connector,
+          ns,
+          stream,
+          version ?? null,
+          version ?? null,
+          version ?? null,
+        ],
       );
       if (row?.control_state === "deleted") {
         return { ok: false, reason: "deleted" };

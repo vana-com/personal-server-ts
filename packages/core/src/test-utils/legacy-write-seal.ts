@@ -1,7 +1,7 @@
 import type { AccountStorageModeValue } from "../api/account-storage-mode.js";
 import {
   createLegacyWriteSeal,
-  type LegacyWriteHold,
+  type LegacyScopeWriteHold,
   type LegacyWriteSeal,
 } from "../storage/legacy-write-seal.js";
 import { fixedModeAuthority } from "./account-mode.js";
@@ -27,4 +27,13 @@ export function openLegacyWriteSealForTests(): LegacyWriteSeal {
  * insert, a file publish) to set up state. Production code gets a hold only
  * inside `LegacyWriteSeal.commit`.
  */
-export const HOLD_FOR_TESTS = {} as LegacyWriteHold;
+export const HOLD_FOR_TESTS = {
+  writesAllowed: true,
+  checkScope() {},
+  async writeScope<T>(
+    _scope: string,
+    write: (hold: LegacyScopeWriteHold) => T | Promise<T>,
+  ) {
+    return write(HOLD_FOR_TESTS);
+  },
+} as unknown as LegacyScopeWriteHold;

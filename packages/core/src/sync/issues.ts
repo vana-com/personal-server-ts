@@ -1,3 +1,5 @@
+import { FRAME_MAGIC } from "@opendatalabs/vana-sdk/browser";
+
 export type SyncFailureStage =
   | "download"
   | "openpgp_parse"
@@ -8,7 +10,7 @@ export type SyncFailureStage =
   | "unknown";
 
 export type SyncPayloadKind =
-  "openpgp" | "json" | "html" | "empty" | "binary" | "unknown";
+  "openpgp" | "framed" | "json" | "html" | "empty" | "binary" | "unknown";
 
 export type SyncFailureDisposition = "deterministic" | "transient";
 
@@ -127,6 +129,13 @@ export function classifySyncFailure(
 }
 
 export function inferPayloadKind(bytes: Uint8Array | string): SyncPayloadKind {
+  // A DRK-framed object (spec 4.3) starts with bytes that read as binary.
+  if (
+    typeof bytes !== "string" &&
+    bytes.length >= FRAME_MAGIC.length &&
+    FRAME_MAGIC.every((byte, i) => bytes[i] === byte)
+  )
+    return "framed";
   const text =
     typeof bytes === "string"
       ? bytes
@@ -144,10 +153,22 @@ export function inferPayloadKind(bytes: Uint8Array | string): SyncPayloadKind {
   return "unknown";
 }
 
+/**
+ * The SDK's two retryable key errors (DRK Minimum spec 5): the object names a
+ * DRK the keyring lacks (`KeyUnavailableError`), or it is a legacy object and
+ * the keyring holds no capsule signature (`LegacyKeyUnavailableError`). The
+ * data point is fine; the reader waits for the key. Never quarantined.
+ */
+export function isKeyUnavailableError(error: unknown): boolean {
+  const code = getStringProperty(error, "code");
+  return code === "KEY_UNAVAILABLE" || code === "LEGACY_KEY_UNAVAILABLE";
+}
+
 function classifyDisposition(
   error: unknown,
   stage: SyncFailureStage,
 ): SyncFailureDisposition {
+  if (isKeyUnavailableError(error)) return "transient";
   if (stage === "download") {
     const status =
       getNumericProperty(error, "status") ??

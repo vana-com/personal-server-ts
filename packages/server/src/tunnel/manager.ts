@@ -121,6 +121,8 @@ export class TunnelManager {
       try {
         await chmod(binaryPath, 0o755);
       } catch {
+        this.status = "error";
+        this.lastError = "The tunnel binary is missing or not executable.";
         throw new Error(
           `frpc binary not found or not executable: ${binaryPath}`,
         );

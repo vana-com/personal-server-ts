@@ -1,0 +1,10 @@
+{"state":{}}
+{"action":"Read","params":["A"]}
+{"action":"Receive","params":["A"]}
+{"action":"Select","params":["A"]}
+{"action":"Land"}
+{"action":"Rollback"}
+{"action":"Read","params":["B"]}
+{"action":"Receive","params":["B"]}
+{"action":"Select","params":["B"]}
+{"action":"Recommit"}

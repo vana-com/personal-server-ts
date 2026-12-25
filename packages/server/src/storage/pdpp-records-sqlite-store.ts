@@ -1,24 +1,44 @@
+import {
+  PdppBindingError,
+  isRfc3339DateTime,
+  type ReplaceStreamResult,
+  type ReplaceStreamInput as SqliteReplaceStreamInput,
+} from "@opendatalabs/personal-server-ts-core/pdpp-http";
+export {
+  PdppBindingError,
+  isRfc3339DateTime,
+  type ReplaceStreamResult,
+  type ReplaceStreamInput as SqliteReplaceStreamInput,
+} from "@opendatalabs/personal-server-ts-core/pdpp-http";
+import { existingSourceDeleteJournal } from "./source-delete-journal.js";
+import { SourceWriteFencedError } from "@opendatalabs/personal-server-ts-core/localdb";
 import { assertSupportedSchemaVersions } from "./schema-versions.js";
 import type { ReplicaCanonicalPort } from "./pdpp-replica-canonical-port.js";
 import {
   binaryLength,
   readBinary,
+  readBinaryRange,
   verifyBinary,
 } from "./pdpp-binary-chunks.js";
 import type { DeclarationBinding } from "@opendatalabs/personal-server-ts-core/replication/envelope";
-import {
-  parseTime,
-  timeSortKey,
-} from "@opendatalabs/personal-server-ts-core/pdpp";
+import { timeSortKey } from "@opendatalabs/personal-server-ts-core/pdpp";
 import {
   selectSyncChange,
+  createSyncReferences,
+  type ChangesSinceCursorPayload,
   decodeListCursor,
   decodeSyncPageCursor,
   listSnapshotPage,
   compareRecordIdentity,
   LIST_ORDER_COLUMNS,
+  assertListCursorSort,
+  cursorPosition,
+  fieldSortKey,
+  type ListPosition,
+  type ListSort,
 } from "@opendatalabs/personal-server-ts-core/storage/pdpp-records";
 import type { Database } from "better-sqlite3";
+import { PdppError } from "@opendatalabs/personal-server-ts-core/errors/pdpp";
 import { createHash } from "node:crypto";
 import { randomUUID } from "node:crypto";
 import {
@@ -78,12 +98,6 @@ export interface PdppInstanceBinding {
 }
 
 /** Outcome of a P7 stream replace. `applied: false` means nothing was written. */
-export interface ReplaceStreamResult extends IngestResult {
-  applied: boolean;
-  /** Live keys tombstoned because the snapshot lacked them. */
-  deleted: number;
-}
-
 /** One P7 completion receipt, see migration v7. */
 export interface StreamCompletionReceipt {
   instance: string;
@@ -96,15 +110,12 @@ export interface StreamCompletionReceipt {
   liveCount: number;
 }
 
-/** Compatibility export; the portable temporal policy owns RFC3339 validity. */
-export function isRfc3339DateTime(value: unknown): value is string {
-  return parseTime(value, "date-time") !== null;
-}
-
-export class PdppBindingError extends Error {
-  constructor(public readonly reason: string) {
-    super(reason);
-  }
+/** The refusal of an append-only delete while replication is enabled. */
+function appendOnlyDeleteUnsupported(): PdppError {
+  return new PdppError(
+    "append_only_delete_unsupported",
+    "This server replicates its records, and replication cannot carry an append-only delete",
+  );
 }
 
 function blobIdForBytes(bytes: Uint8Array): string {
@@ -381,6 +392,19 @@ function registerTimeKey(db: Database): void {
   db.function("pdpp_time_key", { deterministic: true }, (value: unknown) =>
     timeSortKey(String(value)),
   );
+  // spec-core §8 "Stable sort": the sort key of a frozen `sort_field` value.
+  db.function(
+    "pdpp_field_sort_key",
+    { deterministic: true },
+    (data: unknown, field: unknown) => {
+      if (typeof data !== "string" || typeof field !== "string") return null;
+      const parsed: unknown = JSON.parse(data);
+      if (parsed === null || typeof parsed !== "object") return null;
+      return Object.hasOwn(parsed, field)
+        ? fieldSortKey((parsed as Record<string, unknown>)[field])
+        : null;
+    },
+  );
 }
 
 function migrateToV13(db: Database): void {
@@ -633,21 +657,6 @@ function toRow(db: RecordRowDb): PdppRecordRow {
   };
 }
 
-export interface SqliteReplaceStreamInput {
-  instance: string;
-  stream: string;
-  method: string;
-  generation: number;
-  emittedAt: string;
-  envelopes: PdppRecordEnvelopeInput[];
-  primaryKey: string[];
-  validateData?: RecordDataValidator;
-  /** The declaration `validateData` validates against (see ingestBatch). */
-  declaration?: DeclarationBinding;
-  sourceCollectedAt?: string;
-  completionPolicy?: "preserve_if_unchanged";
-}
-
 /**
  * SQLite-backed PdppRecordStore for desktop persistence. Requires
  * `better-sqlite3` (already a `packages/server` dependency in this repo).
@@ -659,6 +668,16 @@ export interface CanonicalBlobBytes {
   has(blobId: string): boolean;
   /** The stored bytes, only when they match `meta`'s size and hash. */
   readVerified(meta: PdppBlobMeta): Uint8Array<ArrayBuffer> | undefined;
+  /**
+   * Bytes `start..endInclusive`, size-checked against `meta` but not hashed:
+   * for a blob a caller already read whole through `readVerified`. Same
+   * source order as `readVerified`.
+   */
+  readRange(
+    meta: PdppBlobMeta,
+    start: number,
+    endInclusive: number,
+  ): Uint8Array<ArrayBuffer> | undefined;
   /** Run first in a blob write transaction. */
   clearMalformed(blobId: string): void;
   write(blobId: string, bytes: Uint8Array): void;
@@ -669,7 +688,12 @@ export interface SqliteRecordStoreOptions {
    * Replication, built after the canonical schema migrated. Absent, the store
    * reads and writes only canonical tables. See pdpp-replica-canonical-port.ts.
    */
-  replica?: (db: Database) => ReplicaCanonicalPort;
+  replica?: (
+    db: Database,
+    assertSourceWriteOpen: () => void,
+  ) => ReplicaCanonicalPort;
+  /** Shared with the switched deleter for the lifetime of this boot. */
+  sourceDeleteHold?: () => string | undefined;
 }
 
 export function createSqliteRecordStore(
@@ -686,6 +710,13 @@ export function createSqliteRecordStore(
   }): PdppInstanceBinding;
   deleteConnection(instance: string): PdppInstanceBinding;
   resetConnection(instance: string): PdppInstanceBinding;
+  listHeldStreams(instance: string): string[];
+  hasHeldSourceData(instance: string): boolean;
+  /** Omit the instance for writes that copy unclassified or whole-store data. */
+  assertSourceWriteOpen(instance?: string, sourceId?: string): void;
+  sourceWriteHoldReason(): string | undefined;
+  sourceWriteOpen(instance?: string): boolean;
+  backfillSourceForDelete(instance: string, sourceId: string): void;
   getInstanceBinding(instance: string): PdppInstanceBinding;
   /**
    * Run synchronous reads against one SQLite read snapshot. A write from any
@@ -759,7 +790,43 @@ export function createSqliteRecordStore(
     migrate(db);
     sweepStaleBlobClaims(db);
   }
-  const replica = options.replica?.(db);
+  const bindingSource = db.prepare(
+    "SELECT source_id FROM pdpp_instance_binding WHERE instance = ?",
+  );
+  function sourceWriteHoldReason(
+    instance?: string,
+    sourceId?: string,
+  ): string | undefined {
+    const switched = options.sourceDeleteHold?.();
+    if (switched !== undefined) return switched;
+    const sourceDeletes = existingSourceDeleteJournal(db);
+    if (!sourceDeletes?.pending().length) return;
+    const canonical = "canonical source deletion is unfinished";
+    if (instance === undefined) return canonical;
+    const stored = bindingSource.get(instance) as
+      { source_id: string | null } | undefined;
+    try {
+      sourceDeletes.admission.check({
+        instance,
+        sourceId: stored?.source_id ?? null,
+      });
+      if (sourceId !== undefined && sourceId !== stored?.source_id)
+        sourceDeletes.admission.check({ instance, sourceId });
+    } catch (error) {
+      if (error instanceof SourceWriteFencedError) return canonical;
+      throw error;
+    }
+  }
+  function sourceWriteOpen(instance?: string, sourceId?: string): boolean {
+    if (!db.inTransaction)
+      throw new Error("source write admission requires a transaction");
+    return sourceWriteHoldReason(instance, sourceId) === undefined;
+  }
+  function assertSourceWriteOpen(instance?: string, sourceId?: string): void {
+    if (!sourceWriteOpen(instance, sourceId))
+      throw new PdppBindingError("source_delete_in_progress");
+  }
+  const replica = options.replica?.(db, assertSourceWriteOpen);
   /**
    * Every connection-scoped write enters through this quarantine boundary.
    * Without replication a top-level call begins the transaction main began:
@@ -770,12 +837,16 @@ export function createSqliteRecordStore(
   const connectionMutation = <T>(
     instances: string | readonly string[] | (() => readonly string[]),
     write: () => T,
-    begin: "deferred" | "immediate" = "deferred",
+    options: { kind: "write"; immediate?: boolean } | { kind: "remove" } = {
+      kind: "write",
+    },
   ): T => {
     const run = () => {
       const ids = typeof instances === "function" ? instances() : instances;
-      for (const instance of new Set(typeof ids === "string" ? [ids] : ids))
+      for (const instance of new Set(typeof ids === "string" ? [ids] : ids)) {
+        if (options.kind === "write") assertSourceWriteOpen(instance);
         replica?.assertConnectionWritable(instance);
+      }
       return write();
     };
     // Inside an outer transaction better-sqlite3 runs this as a SAVEPOINT, so
@@ -784,13 +855,16 @@ export function createSqliteRecordStore(
     // `db.transaction` gave every one of these.
     if (replica) return replica.exclusive(run);
     const atomic = db.transaction(run);
-    return begin === "immediate" ? atomic.immediate() : atomic();
+    return options.kind === "write" && options.immediate
+      ? atomic.immediate()
+      : atomic();
   };
   /** The one mutation main opened with `BEGIN IMMEDIATE`: a stream completion. */
   const immediateConnectionMutation = <T>(
     instance: string,
     write: () => T,
-  ): T => connectionMutation(instance, write, "immediate");
+  ): T =>
+    connectionMutation(instance, write, { kind: "write", immediate: true });
   /** Replica quarantine filter for read SQL; empty without replication. */
   const unquarantined = (alias: string) =>
     replica ? ` AND ${replica.unquarantinedRecordSql(alias)}` : "";
@@ -836,6 +910,12 @@ export function createSqliteRecordStore(
   const getBlobStmt = db.prepare("SELECT * FROM pdpp_blobs WHERE blob_id = ?");
   const findBlobRefsStmt = db.prepare(
     `SELECT r.instance, r.stream, r.record_key FROM pdpp_records r WHERE r.blob_id = ? AND r.deleted = 0${unquarantined("r")}`,
+  );
+  // A blob may be held by any top-level field shaped `{ blob_id }`, not only
+  // `blob_ref` (spec-core §8, found by shape). The indexed column covers
+  // `blob_ref`; this scan answers only when that finds nothing.
+  const findBlobRefsByShapeStmt = db.prepare(
+    `SELECT r.instance, r.stream, r.record_key FROM pdpp_records r WHERE r.deleted = 0 AND json_valid(r.data) AND EXISTS (SELECT 1 FROM json_each(r.data) f WHERE f.type = 'object' AND json_extract(f.value, '$.blob_id') = ?)${unquarantined("r")}`,
   );
   const insertBlobBytesStmt = db.prepare(
     "INSERT INTO pdpp_blob_bytes (blob_id, bytes) VALUES (@blob_id, @bytes)",
@@ -931,6 +1011,17 @@ export function createSqliteRecordStore(
       if (envelopes.length > 0) {
         checkBinding(binding.method, generation, envelopes);
       }
+      // Replication cannot carry an append-only delete (merge-plan.ts and
+      // pdpp-replication-sqlite.ts refuse it), so while it is on, the whole
+      // batch is refused before any write instead of diverging the peers.
+      if (replica)
+        for (const envelope of envelopes)
+          if (
+            envelope.op === "delete" &&
+            streamSemantics(envelope.stream, envelope.instance) ===
+              "append_only"
+          )
+            throw appendOnlyDeleteUnsupported();
       envelopes.forEach((envelope, index) => {
         const semantics = streamSemantics(envelope.stream, envelope.instance);
         const primaryKey = primaryKeyFields(envelope.stream, envelope.instance);
@@ -1390,6 +1481,7 @@ export function createSqliteRecordStore(
     label: string;
   }): PdppInstanceBinding {
     return connectionMutation(input.instance, () => {
+      assertSourceWriteOpen(input.instance, input.sourceId);
       const current = ensureBinding(db, input.instance);
       if (current.deleted_at !== null) {
         throw new PdppBindingError("connection_deleted");
@@ -1415,19 +1507,23 @@ export function createSqliteRecordStore(
   }
 
   function deleteConnection(instance: string): PdppInstanceBinding {
-    return connectionMutation(instance, () => {
-      const current = ensureBinding(db, instance);
-      if (current.deleted_at !== null) return toBinding(current);
-      eraseInstanceData(instance);
-      const resetClock = (nextWriteSeq.get() as { value: number }).value;
-      const deletedAt = new Date().toISOString();
-      db.prepare(
-        "UPDATE pdpp_instance_binding SET deleted_at = ?, generation = generation + 1, reset_clock = ? WHERE instance = ?",
-      ).run(deletedAt, resetClock, instance);
-      replica?.captureLifecycle(instance, "connection-delete");
-      replica?.notifyVisibility();
-      return getInstanceBinding(instance);
-    });
+    return connectionMutation(
+      instance,
+      () => {
+        const current = ensureBinding(db, instance);
+        if (current.deleted_at !== null) return toBinding(current);
+        eraseInstanceData(instance);
+        const resetClock = (nextWriteSeq.get() as { value: number }).value;
+        const deletedAt = new Date().toISOString();
+        db.prepare(
+          "UPDATE pdpp_instance_binding SET deleted_at = ?, generation = generation + 1, reset_clock = ? WHERE instance = ?",
+        ).run(deletedAt, resetClock, instance);
+        replica?.captureLifecycle(instance, "connection-delete");
+        replica?.notifyVisibility();
+        return getInstanceBinding(instance);
+      },
+      { kind: "remove" },
+    );
   }
 
   /**
@@ -1439,23 +1535,65 @@ export function createSqliteRecordStore(
    * creates no row (the replica baseline refuses an unbound connection).
    */
   function resetConnection(instance: string): PdppInstanceBinding {
-    return connectionMutation(instance, () => {
-      const current = db
-        .prepare("SELECT * FROM pdpp_instance_binding WHERE instance = ?")
-        .get(instance) as BindingRowDb | undefined;
-      if (!current || current.source_id === null || current.method === null) {
-        throw new PdppBindingError("connection_not_found");
-      }
-      if (current.deleted_at !== null) return getInstanceBinding(instance);
-      eraseInstanceData(instance);
-      const resetClock = (nextWriteSeq.get() as { value: number }).value;
-      db.prepare(
-        "UPDATE pdpp_instance_binding SET generation = generation + 1, reset_clock = ? WHERE instance = ?",
-      ).run(resetClock, instance);
-      replica?.captureLifecycle(instance, "connection-reset");
-      replica?.notifyVisibility();
-      return getInstanceBinding(instance);
-    });
+    return connectionMutation(
+      instance,
+      () => {
+        const current = db
+          .prepare("SELECT * FROM pdpp_instance_binding WHERE instance = ?")
+          .get(instance) as BindingRowDb | undefined;
+        if (!current || current.source_id === null || current.method === null) {
+          throw new PdppBindingError("connection_not_found");
+        }
+        if (current.deleted_at !== null) return getInstanceBinding(instance);
+        eraseInstanceData(instance);
+        const resetClock = (nextWriteSeq.get() as { value: number }).value;
+        db.prepare(
+          "UPDATE pdpp_instance_binding SET generation = generation + 1, reset_clock = ? WHERE instance = ?",
+        ).run(resetClock, instance);
+        replica?.captureLifecycle(instance, "connection-reset");
+        replica?.notifyVisibility();
+        return getInstanceBinding(instance);
+      },
+      { kind: "remove" },
+    );
+  }
+
+  function listHeldStreams(instance: string): string[] {
+    const instances = [instance];
+    for (const table of RETIRED_ARCHIVE_TABLES) {
+      const archive = db
+        .prepare(`SELECT archive_instance FROM ${table} WHERE instance = ?`)
+        .get(instance) as { archive_instance: string } | undefined;
+      if (archive) instances.push(archive.archive_instance);
+    }
+    const streams = db.prepare(`
+      SELECT stream FROM pdpp_records WHERE instance = ?
+      UNION SELECT stream FROM pdpp_record_changes WHERE instance = ?
+      UNION SELECT stream FROM pdpp_stream_completion WHERE instance = ?
+    `);
+    return [
+      ...new Set(
+        instances.flatMap((id) =>
+          (streams.all(id, id, id) as { stream: string }[]).map(
+            ({ stream }) => stream,
+          ),
+        ),
+      ),
+    ];
+  }
+
+  function hasHeldSourceData(instance: string): boolean {
+    if (listHeldStreams(instance).length > 0) return true;
+    return !!db
+      .prepare("SELECT 1 FROM pdpp_blob_claims WHERE instance = ? LIMIT 1")
+      .get(instance);
+  }
+
+  // The source journal's prepare transaction has classified the entire binding.
+  function backfillSourceForDelete(instance: string, sourceId: string): void {
+    db.prepare(
+      "UPDATE pdpp_instance_binding SET source_id = ? WHERE instance = ? AND source_id IS NULL AND deleted_at IS NULL",
+    ).run(sourceId, instance);
   }
 
   function eraseInstanceData(instance: string): void {
@@ -1814,32 +1952,69 @@ export function createSqliteRecordStore(
     horizon: number,
     options: {
       order?: "asc" | "desc";
-      after?: { val: string; key: string; instance: string } | null;
+      after?: ListPosition | null;
       liveOnly?: boolean;
+      /** Absent: emitted order (spec-core §8 "Stable sort"). */
+      sort?: ListSort;
     } = {},
   ): Generator<RecordRowDb & { written_at: number }> {
     const dir = options.order === "desc" ? "DESC" : "ASC";
     const comparison = options.order === "desc" ? "<" : ">";
-    let sql = `SELECT c.* FROM pdpp_record_changes c INDEXED BY idx_pdpp_record_changes_snapshot_key_order
+    const sort = options.sort;
+    const params: unknown[] = [];
+    // Field order: the sort key of the frozen `sort_field` value, null when
+    // absent or invalid (sorted after every value in both directions).
+    const sortKeyColumn =
+      sort?.by === "field" ? ", pdpp_field_sort_key(c.data, ?) AS sk" : "";
+    if (sort?.by === "field") params.push(sort.field);
+    let sql = `SELECT c.*${sortKeyColumn} FROM pdpp_record_changes c ${sort === undefined ? "INDEXED BY idx_pdpp_record_changes_snapshot_key_order" : ""}
       WHERE c.stream = ? AND c.instance IN (${instanceIds.map(() => "?").join(",")}) AND c.written_at <= ?
       AND c.version = (
         SELECT c2.version FROM pdpp_record_changes c2 INDEXED BY idx_pdpp_record_changes_snapshot_latest
         WHERE c2.instance = c.instance AND c2.stream = c.stream AND c2.record_key = c.record_key AND c2.written_at <= ?
         ORDER BY c2.written_at DESC, c2.version DESC LIMIT 1
       )`;
-    const params: unknown[] = [stream, ...instanceIds, horizon, horizon];
+    params.push(stream, ...instanceIds, horizon, horizon);
     if (options.liveOnly) sql += " AND c.deleted = 0";
     sql += unquarantined("c");
-    if (options.after) {
-      sql += ` AND (c.emitted_key, c.record_key, c.instance) ${comparison} (?, ?, ?)`;
-      params.push(
-        timeSortKey(options.after.val),
-        options.after.key,
-        options.after.instance,
-      );
+    if (sort === undefined) {
+      if (options.after) {
+        sql += ` AND (c.emitted_key, c.record_key, c.instance) ${comparison} (?, ?, ?)`;
+        params.push(
+          options.after.sortKey ?? "",
+          options.after.recordKey,
+          options.after.instance,
+        );
+      }
+      sql += ` ORDER BY ${LIST_ORDER_COLUMNS.map((column) => `c.${column} ${dir}`).join(", ")}`;
+      for (const row of db.prepare(sql).iterate(...params))
+        yield row as RecordRowDb & { written_at: number };
+      return;
     }
-    sql += ` ORDER BY ${LIST_ORDER_COLUMNS.map((column) => `c.${column} ${dir}`).join(", ")}`;
-    for (const row of db.prepare(sql).iterate(...params))
+    // Key and field order: `(instance_id, canonical key)` by code point
+    // (SQLite BINARY compares UTF-8 bytes, which is code-point order).
+    let outer = `SELECT * FROM (${sql}) s WHERE 1 = 1`;
+    const after = options.after;
+    if (after) {
+      const identity = `(s.instance, s.record_key) ${comparison} (?, ?)`;
+      if (sort.by === "key") {
+        outer += ` AND ${identity}`;
+        params.push(after.instance, after.recordKey);
+      } else if (after.sortKey === null) {
+        outer += ` AND s.sk IS NULL AND ${identity}`;
+        params.push(after.instance, after.recordKey);
+      } else {
+        outer += ` AND (s.sk IS NULL OR s.sk ${comparison} ? OR (s.sk = ? AND ${identity}))`;
+        params.push(
+          after.sortKey,
+          after.sortKey,
+          after.instance,
+          after.recordKey,
+        );
+      }
+    }
+    outer += ` ORDER BY ${sort.by === "field" ? `(s.sk IS NULL) ASC, s.sk ${dir}, ` : ""}s.instance ${dir}, s.record_key ${dir}`;
+    for (const row of db.prepare(outer).iterate(...params))
       yield row as RecordRowDb & { written_at: number };
   }
 
@@ -1855,13 +2030,13 @@ export function createSqliteRecordStore(
     stream: string,
     options: ListRecordsOptions,
   ): ListRecordsPage {
-    let startAfter: { val: string; key: string; instance: string } | null =
-      null;
+    let startAfter: ListPosition | null = null;
     let horizon: number;
     if (options.cursor) {
       const payload = decodeListCursor(options.cursor);
       assertCursorScope(payload, stream);
       if (payload.order !== options.order) throw new InvalidCursorError();
+      assertListCursorSort(payload, options.sort);
       horizon = parseHorizon(payload.horizon);
       replica?.assertCursorIntegrity(
         payload,
@@ -1869,11 +2044,7 @@ export function createSqliteRecordStore(
         options.fields,
       );
       assertNotResetSince(options.instanceIds, [horizon]);
-      startAfter = {
-        val: payload.sortValue ?? "",
-        key: payload.recordKey,
-        instance: payload.instance,
-      };
+      startAfter = cursorPosition(payload, options.sort);
     } else {
       horizon = readWriteClock();
     }
@@ -1884,6 +2055,7 @@ export function createSqliteRecordStore(
         order: options.order,
         after: startAfter,
         liveOnly: true,
+        sort: options.sort,
       })) {
         yield toRow(row) as PdppStoredRecord;
       }
@@ -1915,7 +2087,12 @@ export function createSqliteRecordStore(
     deletedAt: string,
     streamSemantics: StreamSemantics,
   ): boolean {
-    if (streamSemantics === "append_only") return false;
+    // spec-core §4 "Stream semantics", `append_only`: "Explicit deletion is
+    // permitted" (§8 "Delete a record"; RS item 1). Only re-emitted
+    // duplicates are no-ops, at ingest.
+    // While replication is on it cannot carry the delete: refuse it.
+    if (replica && streamSemantics === "append_only")
+      throw appendOnlyDeleteUnsupported();
     let result = false;
     const run = () =>
       connectionMutation(instance, () => {
@@ -1989,11 +2166,15 @@ export function createSqliteRecordStore(
     let horizon: number;
     let sinceHorizon: number | null;
     let offset = 0;
+    let page: ChangesSinceCursorPayload | undefined;
+    let checkpoint: ChangesSinceCursorPayload | undefined;
 
     if (options.cursor) {
-      const payload = decodeSyncPageCursor(options.cursor);
+      const payload = decodeSyncPageCursor(options.cursor, options.order);
+      page = payload;
       assertCursorScope(payload, stream);
       horizon = parseHorizon(payload.horizon);
+      if (horizon > readWriteClock()) throw new CursorExpiredError();
       sinceHorizon =
         payload.sinceHorizon !== null
           ? parseHorizon(payload.sinceHorizon)
@@ -2018,6 +2199,11 @@ export function createSqliteRecordStore(
       sinceHorizon = parseHorizon(payload.horizon);
       replica?.assertCursorIntegrity(payload, options.instanceIds, undefined);
       horizon = freshHorizon ?? allocateHorizon();
+      // A checkpoint cannot be newer than this store's own write clock. One
+      // that is was issued before the store lost history, so the history it
+      // names is gone.
+      if (sinceHorizon > horizon) throw new CursorExpiredError();
+      checkpoint = payload;
     } else {
       sinceHorizon = null;
       horizon = freshHorizon ?? allocateHorizon();
@@ -2035,8 +2221,36 @@ export function createSqliteRecordStore(
       ? snapshotRows(stream, visibleIds, horizon)
       : [];
 
+    const targetAt = db.prepare(
+      `SELECT c.* FROM pdpp_record_changes c INDEXED BY idx_pdpp_record_changes_snapshot_latest
+       WHERE c.instance = ? AND c.stream = ? AND c.record_key = ? AND c.written_at <= ?${unquarantined("c")}
+       ORDER BY c.written_at DESC, c.version DESC LIMIT 1`,
+    );
+    const deletedAfter =
+      db.prepare(`SELECT 1 FROM pdpp_record_changes INDEXED BY idx_pdpp_record_changes_snapshot_latest
+      WHERE instance = ? AND stream = ? AND record_key = ? AND written_at > ? AND deleted = 1 LIMIT 1`);
+    const references = createSyncReferences<number>({
+      options,
+      history: {
+        at: (instance, targetStream, recordKey, at) => {
+          const row = targetAt.get(instance, targetStream, recordKey, at) as
+            RecordRowDb | undefined;
+          return row && !row.deleted
+            ? (toRow(row) as PdppStoredRecord)
+            : undefined;
+        },
+        deletedAfter: (instance, targetStream, recordKey, at) =>
+          deletedAfter.get(instance, targetStream, recordKey, at) !== undefined,
+      },
+      horizon,
+      sinceHorizon,
+      page,
+      checkpoint,
+    });
+
     const changed: PdppRecordRow[] = [];
     for (const entry of latestRows) {
+      let written = true;
       if (sinceHorizon !== null) {
         const wroteSincePrior = db
           .prepare(
@@ -2051,7 +2265,9 @@ export function createSqliteRecordStore(
             sinceHorizon,
             horizon,
           );
-        if (!wroteSincePrior) continue;
+        written = wroteSincePrior !== undefined;
+        if (!written && !references.candidate(toRow(entry as RecordRowDb)))
+          continue;
       }
 
       const previous =
@@ -2071,34 +2287,65 @@ export function createSqliteRecordStore(
                 entry.record_key,
                 sinceHorizon,
               ) as RecordRowDb | undefined);
+      const current = toRow(entry as RecordRowDb);
+      // A record erased and rewritten since the prior session was withheld
+      // from that session's pages while it was open, so it is delivered here
+      // even when its content matches the earlier version.
+      const rewritten =
+        sinceHorizon !== null &&
+        !current.deleted &&
+        (!options.isVisible || options.isVisible(current)) &&
+        db
+          .prepare(
+            `SELECT 1 FROM pdpp_record_changes
+             WHERE stream = ? AND instance = ? AND record_key = ? AND deleted = 1
+             AND written_at > ? AND written_at <= ? LIMIT 1`,
+          )
+          .get(
+            entry.stream,
+            entry.instance,
+            entry.record_key,
+            sinceHorizon,
+            horizon,
+          ) !== undefined;
+      const prior = previous && !rewritten ? toRow(previous) : undefined;
       const selected = selectSyncChange(
-        toRow(entry as RecordRowDb),
-        previous ? toRow(previous) : undefined,
+        current,
+        prior,
         options,
+        options.references || !written
+          ? references.selection(current, prior, written)
+          : undefined,
       );
       if (selected) changed.push(selected);
     }
 
-    changed.sort(compareRecordIdentity);
-    const page = changed.slice(offset, offset + options.limit);
+    // spec-core §8 "Stable sort": `(instance_id, key)` in the direction
+    // `order` selects (RS item 21).
+    const direction = options.order === "desc" ? -1 : 1;
+    changed.sort((a, b) => direction * compareRecordIdentity(a, b));
+    let rows = changed.slice(offset, offset + options.limit);
     const hasMore = offset + options.limit < changed.length;
     if (options.expireOnErasure && horizon < readWriteClock()) {
-      const erasure =
-        db.prepare(`SELECT 1 FROM pdpp_record_changes INDEXED BY idx_pdpp_record_changes_snapshot_latest
-        WHERE instance = ? AND stream = ? AND record_key = ? AND written_at > ? AND deleted = 1 LIMIT 1`);
-      if (
-        page.some(
-          (row) =>
-            !row.deleted &&
-            erasure.get(row.instance, stream, row.recordKey, horizon) !==
-              undefined,
-        )
-      )
-        throw new CursorExpiredError();
+      // A record erased after the session horizon is not served on a later
+      // page, even if it was rewritten: the next session delivers it. Dropping
+      // it from the page, not the session list, keeps the offsets of the
+      // remaining pages stable.
+      const erased = db.prepare(
+        `SELECT 1 FROM pdpp_record_changes INDEXED BY idx_pdpp_record_changes_snapshot_latest
+        WHERE instance = ? AND stream = ? AND record_key = ? AND written_at > ? AND deleted = 1 LIMIT 1`,
+      );
+      rows = rows.filter(
+        (row) =>
+          row.deleted ||
+          erased.get(row.instance, stream, row.recordKey, horizon) ===
+            undefined,
+      );
     }
+    const data = rows.map((row) => references.serve(row));
 
     return {
-      data: page,
+      data,
       hasMore,
       nextCursor: hasMore
         ? encodeCursor({
@@ -2110,6 +2357,8 @@ export function createSqliteRecordStore(
             sinceHorizon: sinceHorizon !== null ? String(sinceHorizon) : null,
             offset: offset + options.limit,
             orderKey: "code-point",
+            order: options.order ?? "asc",
+            ...references.pageState(),
           })
         : undefined,
       nextChangesSince: hasMore
@@ -2122,6 +2371,7 @@ export function createSqliteRecordStore(
             horizon: String(horizon),
             sinceHorizon: null,
             offset: 0,
+            ...references.checkpointState(),
           }),
     };
   }
@@ -2201,6 +2451,37 @@ export function createSqliteRecordStore(
         ? (stored as Uint8Array<ArrayBuffer>)
         : undefined;
     },
+    readRange(meta, start, endInclusive) {
+      if (
+        !Number.isSafeInteger(start) ||
+        !Number.isSafeInteger(endInclusive) ||
+        start < 0 ||
+        endInclusive < start ||
+        endInclusive >= meta.sizeBytes
+      )
+        return undefined;
+      const length = endInclusive - start + 1;
+      const row = db
+        .prepare(
+          "SELECT length(bytes) AS size, substr(bytes, ?, ?) AS bytes FROM pdpp_blob_bytes WHERE blob_id = ?",
+        )
+        .get(start + 1, length, meta.blobId) as
+        { size: number; bytes: Buffer } | undefined;
+      if (row)
+        return row.size === meta.sizeBytes && row.bytes.length === length
+          ? (new Uint8Array(row.bytes) as Uint8Array<ArrayBuffer>)
+          : undefined;
+      return chunkStore()
+        ? readBinaryRange(
+            db,
+            "canonical",
+            meta.blobId,
+            meta.sizeBytes,
+            start,
+            endInclusive,
+          )
+        : undefined;
+    },
     clearMalformed: () => {},
     write: (blobId, bytes) =>
       insertBlobBytesStmt.run({ blob_id: blobId, bytes: Buffer.from(bytes) }),
@@ -2211,7 +2492,11 @@ export function createSqliteRecordStore(
     return blobBytes.readVerified(meta) !== undefined;
   }
 
-  function storeBlobBytes(bytes: Uint8Array, mimeType: string): PdppBlobMeta {
+  function storeBlobBytes(
+    bytes: Uint8Array,
+    mimeType: string,
+    instance?: string,
+  ): PdppBlobMeta {
     const blobId = blobIdForBytes(bytes);
     const sha256 = blobId.slice("sha256:".length);
     const candidate: PdppBlobMeta = {
@@ -2227,6 +2512,7 @@ export function createSqliteRecordStore(
     // row" and race to insert, or one could complete a metadata-only row
     // while another concurrently overwrites it.
     const run = db.transaction((): PdppBlobMeta => {
+      if (replica) assertSourceWriteOpen(instance);
       blobBytes.clearMalformed(blobId);
       const existing = getBlobMeta(blobId);
 
@@ -2266,7 +2552,7 @@ export function createSqliteRecordStore(
       return candidate;
     });
 
-    return run();
+    return replica ? run.immediate() : run();
   }
 
   function storeBlobBytesForInstance(input: {
@@ -2290,7 +2576,7 @@ export function createSqliteRecordStore(
       if (binding.method !== input.method) {
         throw new PdppBindingError("instance_bound_to_other_method");
       }
-      const meta = storeBlobBytes(input.bytes, input.mimeType);
+      const meta = storeBlobBytes(input.bytes, input.mimeType, input.instance);
       db.prepare(
         `INSERT INTO pdpp_blob_claims (blob_id, instance, generation)
          VALUES (?, ?, ?)
@@ -2310,12 +2596,29 @@ export function createSqliteRecordStore(
     });
   }
 
+  function getBlobRange(
+    blobId: string,
+    start: number,
+    endInclusive: number,
+  ): Uint8Array<ArrayBuffer> | undefined {
+    return inReadSnapshot(() => {
+      const meta = getBlobMeta(blobId);
+      return meta ? blobBytes.readRange(meta, start, endInclusive) : undefined;
+    });
+  }
+
   return {
     writeClock,
     listConnections,
     registerConnection,
     deleteConnection,
     resetConnection,
+    listHeldStreams,
+    hasHeldSourceData,
+    assertSourceWriteOpen,
+    sourceWriteOpen,
+    sourceWriteHoldReason,
+    backfillSourceForDelete,
     ingestBatch,
     getInstanceBinding,
     listRetainedRecordData: (instance: string, stream: string) => {
@@ -2371,22 +2674,33 @@ export function createSqliteRecordStore(
     changesSince: (stream, options) => changesSince(stream, options),
     changesSinceForInstances: changesSince,
     listStreams,
-    putBlobMeta: (meta: PdppBlobMeta) =>
-      putBlobStmt.run({
-        blob_id: meta.blobId,
-        mime_type: meta.mimeType,
-        size_bytes: meta.sizeBytes,
-        sha256: meta.sha256,
-      }),
+    putBlobMeta: (meta: PdppBlobMeta) => {
+      const write = () =>
+        putBlobStmt.run({
+          blob_id: meta.blobId,
+          mime_type: meta.mimeType,
+          size_bytes: meta.sizeBytes,
+          sha256: meta.sha256,
+        });
+      if (!replica) return write();
+      return db
+        .transaction(() => {
+          assertSourceWriteOpen();
+          return write();
+        })
+        .immediate();
+    },
     getBlobMeta,
     storeBlobBytes,
     getBlobBytes,
+    getBlobRange,
     findBlobReferences: (blobId: string) => {
-      const rows = findBlobRefsStmt.all(blobId) as Array<{
-        instance: string;
-        stream: string;
-        record_key: string;
-      }>;
+      type Row = { instance: string; stream: string; record_key: string };
+      const indexed = findBlobRefsStmt.all(blobId) as Row[];
+      const rows =
+        indexed.length > 0
+          ? indexed
+          : (findBlobRefsByShapeStmt.all(blobId) as Row[]);
       return rows.map((row) => ({
         instance: row.instance,
         stream: row.stream,

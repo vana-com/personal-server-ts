@@ -22,7 +22,10 @@ import {
   openDeclarationRegistry,
   type MutableDeclarationRegistry,
 } from "../pdpp/declaration-registry.js";
-import { pdppDeclarationRoutes } from "./pdpp-declarations.js";
+import {
+  pdppDeclarationRoutes,
+  pdppOwnerDeclarationRoutes,
+} from "./pdpp-declarations.js";
 
 const logger = pino({ level: "silent" });
 const SOURCE_ID = "https://registry.pdpp.dev/connectors/spotify";
@@ -69,6 +72,14 @@ function buildApp(reg: MutableDeclarationRegistry) {
       // The connector gate this PS applies: it serves Spotify, not Netflix.
       supportedConnectors: ["spotify"],
       operatorToken: OPERATOR_TOKEN,
+    }),
+  );
+  next.route(
+    "/pdpp/v1",
+    pdppOwnerDeclarationRoutes(reg, {
+      serverOrigin: "http://localhost",
+      serverOwner: "0x0000000000000000000000000000000000000001",
+      accessToken: "owner-read-session",
     }),
   );
   return next;
@@ -200,6 +211,35 @@ describe("POST /pdpp/declarations — refusal carries the spec error shape", () 
     expect((await res.json()).error).toBe("invalid_document");
   });
 
+  it("refuses a flat declaration that repeats a required field", async () => {
+    // The flat shape has no schema for meta-validation to check, so the
+    // floor's uniqueness is checked on the list itself. A repeat would
+    // otherwise reach an issued grant that the token endpoint refuses.
+    const flat = (required: string[]) => ({
+      source_id: SOURCE_ID,
+      source_kind: "connector",
+      version: "1",
+      streams: [
+        {
+          name: "top_artists",
+          fields: ["id", "name"],
+          required_fields: required,
+          primary_key: ["id"],
+        },
+      ],
+    });
+
+    const control = await submit(flat(["id"]));
+    expect(control.status).toBe(200);
+
+    const res = await submit({ ...flat(["id", "id"]), version: "2" });
+    expect(res.status).toBe(400);
+    const body = await res.json();
+    expect(body.error).toBe("invalid_document");
+    expect(body.error_description).toContain("more than once: id");
+    expect(registry.resolve(SOURCE_ID)?.version).toBe("1");
+  });
+
   it("refuses a source this deployment does not serve as untrusted_source", async () => {
     const res = await submit(
       declarationDocument({
@@ -207,6 +247,17 @@ describe("POST /pdpp/declarations — refusal carries the spec error shape", () 
           kind: "connector",
           id: "https://registry.pdpp.dev/connectors/netflix",
         },
+      }),
+    );
+
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe("untrusted_source");
+  });
+
+  it("refuses a connector it serves when the declaration calls it provider_native", async () => {
+    const res = await submit(
+      declarationDocument({
+        source: { kind: "provider_native", id: SOURCE_ID },
       }),
     );
 
@@ -277,5 +328,53 @@ describe("retention survives a restart", () => {
       supportedConnectors: ["spotify"],
       logger,
     });
+  });
+});
+
+describe("GET /pdpp/v1/owner/declarations/:source", () => {
+  const read = (source: string, credential?: string) =>
+    app.request(`/pdpp/v1/owner/declarations/${encodeURIComponent(source)}`, {
+      headers: credential ? { authorization: `Bearer ${credential}` } : {},
+    });
+
+  it("returns exactly the retained declaration bytes and its own version to an authenticated owner", async () => {
+    const source = ` \n${JSON.stringify(declarationDocument(), null, 4)}\n `;
+    expect((await submit(source)).status).toBe(200);
+    const response = await read(SOURCE_ID, "owner-read-session");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const text = await response.text();
+    expect(text).toContain(source);
+    expect(JSON.parse(text)).toEqual({
+      declaration_version: "1.0.0",
+      artifact: declarationDocument(),
+    });
+
+    const revised = JSON.stringify(
+      declarationDocument({ declaration_version: "1.1.0" }),
+      null,
+      2,
+    );
+    expect((await submit(revised)).status).toBe(200);
+    const updated = await read(SOURCE_ID, "owner-read-session");
+    expect(updated.status).toBe(200);
+    expect(await updated.text()).toContain(revised);
+  });
+
+  it("rejects missing or invalid owner authentication before reporting whether a source exists", async () => {
+    expect((await submit(declarationDocument())).status).toBe(200);
+    const missing = "https://registry.pdpp.dev/connectors/unregistered";
+    for (const source of [SOURCE_ID, missing]) {
+      for (const credential of [
+        undefined,
+        "not-an-owner-session",
+        OPERATOR_TOKEN,
+      ]) {
+        const response = await read(source, credential);
+        expect(response.status).toBe(401);
+        expect(await response.text()).not.toContain("artifact");
+      }
+    }
+    expect((await read(missing, "owner-read-session")).status).toBe(404);
   });
 });

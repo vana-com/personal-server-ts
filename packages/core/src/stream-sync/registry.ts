@@ -1,3 +1,7 @@
+import {
+  createRegistryObservationTracker,
+  nextRegistryObservation,
+} from "./registry-observation.js";
 /**
  * Gateway adapter for the stream-sync registry calls (§2.3).
  *
@@ -31,6 +35,7 @@ import {
   RegistryOverloadError,
   ChangeCursorRejectedError,
   ChangeFeedAbsentError,
+  RegistryReadRefusedError,
   RegistryRefusedError,
   RegistryStampAheadError,
   RegistryBatchRouteMissingError,
@@ -166,6 +171,11 @@ function wireRequirement(requirement: RegistryRequirement) {
   };
 }
 
+const refusedRead = (message: string, status: number): Error =>
+  status === 401 || status === 403
+    ? new RegistryReadRefusedError(message, status)
+    : new Error(message);
+
 /** Reads the status of a reply that did not say whether the write landed. */
 function ambiguousOrRefused(
   what: string,
@@ -231,9 +241,14 @@ function refusedByHeadAnswer(
   };
 }
 
-export function createGatewayStreamSyncRegistry(
+/** Only the read side is linked into a hosted reader. */
+export function createGatewayStreamSyncReader(
   options: GatewayStreamSyncRegistryOptions,
-): StreamSyncRegistry {
+) {
+  return registryReads(options).reader;
+}
+
+function registryReads(options: GatewayStreamSyncRegistryOptions) {
   const base = options.gatewayUrl.replace(/\/+$/, "");
   const baseFetch = options.fetch ?? globalThis.fetch;
   const gatewayOrigin = new URL(base).origin;
@@ -352,12 +367,16 @@ export function createGatewayStreamSyncRegistry(
     }
     return JSON.parse(text);
   }
+  const { observe, observedHead } = createRegistryObservationTracker();
   const pageSize = options.listPageSize ?? 500;
 
   type OwnerRow = { scope: string; read: ControlRead };
 
   /** Listing and change probes accept exactly the same owner-page envelope. */
-  function parseOwnerPage(body: unknown): {
+  function parseOwnerPage(
+    body: unknown,
+    pageNumber?: number,
+  ): {
     dataPoints: RegistryRow[];
     streamRows: OwnerRow[];
     nextCursor: string | null;
@@ -370,13 +389,23 @@ export function createGatewayStreamSyncRegistry(
     if (!Array.isArray(dataPoints))
       throw new Error("registry listing has no data point array");
     const streamRows: OwnerRow[] = [];
-    for (const row of dataPoints) {
+    for (const [rowIndex, row] of dataPoints.entries()) {
       if (!row || typeof row.scope !== "string" || row.scope.trim() === "")
         throw new Error("registry listing has a row without a scope");
       // Legacy rows outside the stream-sync grammar are kept in the owner's
       // raw page but do not need the stream-sync row contract.
-      if (parseScope(row.scope) !== null)
+      if (parseScope(row.scope) === null) continue;
+      try {
         streamRows.push({ scope: row.scope, read: toControlRead(row) });
+      } catch (cause) {
+        // Name the page and row, so a bad in-scope row can be found.
+        throw pageNumber === undefined
+          ? cause
+          : new Error(
+              `registry row has no valid version or hashes (owner listing page ${pageNumber}, row ${rowIndex + 1})`,
+              { cause },
+            );
+      }
     }
     const page = envelope?.pagination;
     if (typeof page?.hasMore !== "boolean")
@@ -390,27 +419,70 @@ export function createGatewayStreamSyncRegistry(
     return { dataPoints, streamRows, nextCursor: page.nextCursor };
   }
 
+  /** Bound each page through body validation, even if fetch ignores abort. */
+  async function fetchOwnerPage(
+    url: string,
+    pageNumber: number,
+    signal?: AbortSignal,
+  ) {
+    const controller = new AbortController();
+    const pageSignal = signal
+      ? AbortSignal.any([signal, controller.signal])
+      : controller.signal;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        const error = new RegistryUnavailableError(
+          "registry listing page deadline exceeded",
+        );
+        controller.abort(error);
+        reject(error);
+      }, 30_000);
+    });
+    try {
+      const read = fetchForRead(url, pageSignal).then(async (res) => {
+        if (!res.ok) {
+          throw refusedRead(
+            `registry listing failed: ${res.status}`,
+            res.status,
+          );
+        }
+        const page = parseOwnerPage(await bodyForRead(res), pageNumber);
+        pageSignal.throwIfAborted();
+        return { res, page };
+      });
+      return await Promise.race([read, expired]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /** Page through every owner row. */
   async function fetchOwnerRows(signal?: AbortSignal): Promise<OwnerRow[]> {
+    const observed = nextRegistryObservation();
     const out: OwnerRow[] = [];
     const seenCursors = new Set<string>();
     let cursor: string | null = null;
+    let pageNumber = 0;
     do {
+      pageNumber += 1;
+      signal?.throwIfAborted();
       const params = new URLSearchParams({
         user: options.ownerAddress,
         includeDeleted: "true",
         limit: String(pageSize),
       });
       if (cursor !== null) params.set("cursor", cursor);
-      const res = await fetchForRead(
+      const { res, page } = await fetchOwnerPage(
         `${base}/v1/data?${params.toString()}`,
+        pageNumber,
         signal,
       );
-      if (!res.ok) {
-        throw new Error(`registry listing failed: ${res.status}`);
+      signal?.throwIfAborted();
+      for (const row of page.streamRows) {
+        observe(row.scope, row.read, observed);
+        out.push(row);
       }
-      const page = parseOwnerPage(await bodyForRead(res));
-      out.push(...page.streamRows);
       cursor = page.nextCursor;
       if (cursor !== null) {
         if (seenCursors.has(cursor))
@@ -441,8 +513,9 @@ export function createGatewayStreamSyncRegistry(
     return listing;
   }
   function ownerRows(): Promise<OwnerRow[]> {
+    if (listingNext !== undefined) return listingNext;
     if (listingOut === undefined) return startListing();
-    listingNext ??= listingOut
+    listingNext = listingOut
       .then(
         () => undefined,
         () => undefined,
@@ -464,16 +537,160 @@ export function createGatewayStreamSyncRegistry(
     );
   }
 
-  let batchPolicy: RegistryBatchPolicy | undefined;
-  /** The one policy read of this process; cleared when it got no answer. */
-  let policyRead: Promise<RegistryBatchPolicy | undefined> | undefined;
-
   const absentFeed = (status?: number) =>
     new ChangeFeedAbsentError(
       status === undefined
         ? "registry has no change route"
         : `registry has no change route: ${status}`,
     );
+
+  const reader: Omit<StreamSyncRegistry, "post"> = {
+    observedHead,
+    recordCommittedControl: observe,
+    async read(scope, signal) {
+      const observed = nextRegistryObservation();
+      const id = computeDataPointId(options.ownerAddress, scope);
+      const res = await fetchForRead(
+        `${base}/v1/data/${id}?includeDeleted=true`,
+        signal,
+      );
+      if (res.status === 404) return observe(scope, { found: false }, observed);
+      if (res.status !== 200) {
+        throw refusedRead(
+          `registry read of ${scope} failed: ${res.status}`,
+          res.status,
+        );
+      }
+      const read = toControlRead(unwrap(await bodyForRead(res)));
+      sampleValidatedResponse(res);
+      return observe(scope, read, observed);
+    },
+
+    listControlRows: (signal) =>
+      listRows((scope) => parseScope(scope)?.kind === "control", signal),
+
+    listStreamRows: (connector) =>
+      listRows((scope) => {
+        const parsed = parseScope(scope);
+        return parsed?.kind === "stream" && parsed.connector === connector;
+      }),
+
+    async probeChange(signal) {
+      const params = new URLSearchParams({
+        user: options.ownerAddress,
+        includeDeleted: "true",
+        limit: "1",
+      });
+      const res = await fetchImpl(`${base}/v1/data?${params.toString()}`, {
+        ...(signal && { signal }),
+      });
+      if (!res.ok) {
+        throw new Error(`registry change probe failed: ${res.status}`);
+      }
+      const page = parseOwnerPage(await bodyForRead(res));
+      const newest = page.dataPoints[0];
+      if (newest === undefined) {
+        sampleValidatedResponse(res);
+        return null;
+      }
+      // Newest change first (`changedAt`, then id): the gateway stamps it on
+      // every write, tombstone and revive of a row. The marker fingerprints
+      // this one row. Another row stamped in the same millisecond leaves it
+      // unchanged, so equal markers are not proof of "nothing changed": the
+      // caller's timer cycle, or the push's position, is the completeness guarantee.
+      if (typeof newest.changedAt !== "string" || newest.changedAt === "") {
+        return undefined;
+      }
+      const marker = `${newest.changedAt}|${String(asRecord(newest)?.id)}|${String(newest.expectedVersion)}`;
+      sampleValidatedResponse(res);
+      return marker;
+    },
+
+    async waitForChange(after, waitMs, signal, since) {
+      const observed = nextRegistryObservation();
+      const params = new URLSearchParams({ user: options.ownerAddress });
+      if (after !== undefined) {
+        params.set("after", changeCursorToWire(after));
+        params.set("wait", String(Math.max(0, Math.round(waitMs / 1000))));
+      }
+      if (since !== undefined) params.set("since", changeCursorToWire(since));
+      const res = await fetchImpl(
+        `${base}/v1/data/changes?${params.toString()}`,
+        { signal },
+      );
+      // "No such route" is learned from the response, never remembered here:
+      // the caller decides when to ask again (the push waits one held period),
+      // so a gateway upgrade is found without a restart. A gateway without the
+      // route is told apart by what it answers: 404 or 405, or the 400 its
+      // `/v1/data/:dataPointId` handler gives the id `changes` ("Invalid
+      // dataPointId..."). Any other 400 is the change route refusing this
+      // request (the route's own errors name `user`, `after`, `wait` or `since`): a
+      // failure that may pass, not an absence.
+      // A 400's message is read once: it tells a legacy route's refusal and the
+      // change route's refusal of a cursor apart from any other 400.
+      const refusal = res.status === 400 ? await refusalMessage(res) : "";
+      if (
+        res.status === 404 ||
+        res.status === 405 ||
+        refusal.startsWith(LEGACY_REFUSAL)
+      ) {
+        throw absentFeed(res.status);
+      }
+      if (/^Invalid (after|since):/.test(refusal)) {
+        throw new ChangeCursorRejectedError(
+          `registry change wait failed: 400 ${refusal}`,
+        );
+      }
+      if (!res.ok) {
+        throw new Error(`registry change wait failed: ${res.status}`);
+      }
+      const body = (await res.json()) as {
+        cursor?: unknown;
+        changed?: unknown;
+        delta?: unknown;
+      };
+      // The cursor is the gateway's and means nothing here: any non-empty
+      // string is kept as it came. An answer without one (a gateway that
+      // sends the older `seq`) is no answer.
+      if (
+        typeof body.cursor !== "string" ||
+        body.cursor === "" ||
+        typeof body.changed !== "boolean"
+      ) {
+        throw new Error("registry change answer is not {cursor, changed}");
+      }
+      const cursor = changeCursorFromWire(body.cursor);
+      // A changed answer to a request that sent `since` carries its delta
+      // (rows or reset), a reset when `since` or `after` belongs to another
+      // database epoch. One that does not, or carries another request's, or
+      // one this client cannot read, fails the request: the push then pokes a
+      // full pull on its next answer.
+      if (!body.changed || since === undefined) {
+        sampleValidatedResponse(res);
+        return { cursor, changed: body.changed };
+      }
+      const delta = parseDelta(body.delta, since, cursor, observed, observe);
+      if (delta === undefined)
+        throw new Error(
+          `registry change answer has no readable delta for since=${changeCursorToWire(since)}`,
+        );
+      sampleValidatedResponse(res);
+      return { cursor, changed: true, delta };
+    },
+
+    listOwnerRows: () => listRows(() => true),
+  };
+  return { reader, base, fetchImpl, sampleRefusal, sampleValidatedResponse };
+}
+
+export function createGatewayStreamSyncRegistry(
+  options: GatewayStreamSyncRegistryOptions,
+): StreamSyncRegistry {
+  const { reader, base, fetchImpl, sampleRefusal, sampleValidatedResponse } =
+    registryReads(options);
+  let batchPolicy: RegistryBatchPolicy | undefined;
+  /** The one policy read of this process; cleared when it got no answer. */
+  let policyRead: Promise<RegistryBatchPolicy | undefined> | undefined;
 
   /** One `POST /v1/data`, with `requires` when the caller has conditions. */
   async function sendPost(
@@ -571,21 +788,7 @@ export function createGatewayStreamSyncRegistry(
   }
 
   return {
-    async read(scope, signal) {
-      const id = computeDataPointId(options.ownerAddress, scope);
-      const res = await fetchForRead(
-        `${base}/v1/data/${id}?includeDeleted=true`,
-        signal,
-      );
-      if (res.status === 404) return { found: false };
-      if (res.status !== 200) {
-        throw new Error(`registry read of ${scope} failed: ${res.status}`);
-      }
-      const read = toControlRead(unwrap(await bodyForRead(res)));
-      sampleValidatedResponse(res);
-      return read;
-    },
-
+    ...reader,
     async post(
       request: SignedRegistryPost,
       signal?: AbortSignal,
@@ -761,119 +964,6 @@ export function createGatewayStreamSyncRegistry(
       policyRead ??= read();
       return policyRead;
     },
-
-    listControlRows: (signal) =>
-      listRows((scope) => parseScope(scope)?.kind === "control", signal),
-
-    listStreamRows: (connector) =>
-      listRows((scope) => {
-        const parsed = parseScope(scope);
-        return parsed?.kind === "stream" && parsed.connector === connector;
-      }),
-
-    async probeChange(signal) {
-      const params = new URLSearchParams({
-        user: options.ownerAddress,
-        includeDeleted: "true",
-        limit: "1",
-      });
-      const res = await fetchImpl(`${base}/v1/data?${params.toString()}`, {
-        ...(signal && { signal }),
-      });
-      if (!res.ok) {
-        throw new Error(`registry change probe failed: ${res.status}`);
-      }
-      const page = parseOwnerPage(await bodyForRead(res));
-      const newest = page.dataPoints[0];
-      if (newest === undefined) {
-        sampleValidatedResponse(res);
-        return null;
-      }
-      // Newest change first (`changedAt`, then id): the gateway stamps it on
-      // every write, tombstone and revive of a row. The marker fingerprints
-      // this one row. Another row stamped in the same millisecond leaves it
-      // unchanged, so equal markers are not proof of "nothing changed": the
-      // caller's timer cycle, or the push's position, is the completeness guarantee.
-      if (typeof newest.changedAt !== "string" || newest.changedAt === "") {
-        return undefined;
-      }
-      const marker = `${newest.changedAt}|${String(asRecord(newest)?.id)}|${String(newest.expectedVersion)}`;
-      sampleValidatedResponse(res);
-      return marker;
-    },
-
-    async waitForChange(after, waitMs, signal, since) {
-      const params = new URLSearchParams({ user: options.ownerAddress });
-      if (after !== undefined) {
-        params.set("after", changeCursorToWire(after));
-        params.set("wait", String(Math.max(0, Math.round(waitMs / 1000))));
-      }
-      if (since !== undefined) params.set("since", changeCursorToWire(since));
-      const res = await fetchImpl(
-        `${base}/v1/data/changes?${params.toString()}`,
-        { signal },
-      );
-      // "No such route" is learned from the response, never remembered here:
-      // the caller decides when to ask again (the push waits one held period),
-      // so a gateway upgrade is found without a restart. A gateway without the
-      // route is told apart by what it answers: 404 or 405, or the 400 its
-      // `/v1/data/:dataPointId` handler gives the id `changes` ("Invalid
-      // dataPointId..."). Any other 400 is the change route refusing this
-      // request (the route's own errors name `user`, `after`, `wait` or `since`): a
-      // failure that may pass, not an absence.
-      // A 400's message is read once: it tells a legacy route's refusal and the
-      // change route's refusal of a cursor apart from any other 400.
-      const refusal = res.status === 400 ? await refusalMessage(res) : "";
-      if (
-        res.status === 404 ||
-        res.status === 405 ||
-        refusal.startsWith(LEGACY_REFUSAL)
-      ) {
-        throw absentFeed(res.status);
-      }
-      if (/^Invalid (after|since):/.test(refusal)) {
-        throw new ChangeCursorRejectedError(
-          `registry change wait failed: 400 ${refusal}`,
-        );
-      }
-      if (!res.ok) {
-        throw new Error(`registry change wait failed: ${res.status}`);
-      }
-      const body = (await res.json()) as {
-        cursor?: unknown;
-        changed?: unknown;
-        delta?: unknown;
-      };
-      // The cursor is the gateway's and means nothing here: any non-empty
-      // string is kept as it came. An answer without one (a gateway that
-      // sends the older `seq`) is no answer.
-      if (
-        typeof body.cursor !== "string" ||
-        body.cursor === "" ||
-        typeof body.changed !== "boolean"
-      ) {
-        throw new Error("registry change answer is not {cursor, changed}");
-      }
-      const cursor = changeCursorFromWire(body.cursor);
-      // A changed answer to a request that sent `since` carries its delta
-      // (rows or reset), a reset when `since` or `after` belongs to another
-      // database epoch. One that does not, or carries another request's, or
-      // one this client cannot read, fails the request: the push then pokes a
-      // full pull on its next answer.
-      if (!body.changed || since === undefined) {
-        sampleValidatedResponse(res);
-        return { cursor, changed: body.changed };
-      }
-      const delta = parseDelta(body.delta, since, cursor);
-      if (delta === undefined)
-        throw new Error(
-          `registry change answer has no readable delta for since=${changeCursorToWire(since)}`,
-        );
-      sampleValidatedResponse(res);
-      return { cursor, changed: true, delta };
-    },
-
-    listOwnerRows: () => listRows(() => true),
   };
 }
 
@@ -888,6 +978,8 @@ function parseDelta(
   value: unknown,
   since: ChangeCursor,
   cursor: ChangeCursor,
+  observed: number,
+  observe: ReturnType<typeof createRegistryObservationTracker>["observe"],
 ): RegistryChangeDelta | undefined {
   const delta = asRecord(value);
   // Equality only: the gateway answers for the `since` it was sent.
@@ -906,7 +998,10 @@ function parseDelta(
     const row = asRecord(raw);
     if (!row || typeof row.scope !== "string") return undefined;
     try {
-      rows.push({ scope: row.scope, read: toControlRead(row) });
+      rows.push({
+        scope: row.scope,
+        read: observe(row.scope, toControlRead(row), observed),
+      });
     } catch {
       return undefined;
     }

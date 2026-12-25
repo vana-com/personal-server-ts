@@ -178,6 +178,11 @@ export function createReplicaReceiver(deps: {
     )
       throw new Error("replica connection source or method mismatch");
   }
+  // These assertions run inside the same write transaction as the payload.
+  function assertSourceWritesOpen(operations: readonly ReplicaOperation[]) {
+    for (const op of operations)
+      store.assertSourceWriteOpen(op.connectionId, op.sourceId);
+  }
   /** Hide one key. Raises the connection's integrity epoch only when newly hidden. */
   function quarantineKey(
     instance: string,
@@ -369,6 +374,7 @@ export function createReplicaReceiver(deps: {
     declarations: deps.declarations,
     effects: {
       binding,
+      sourceWriteOpen: store.sourceWriteOpen,
       write,
       quarantineKey,
       quarantineConnection,
@@ -505,7 +511,10 @@ export function createReplicaReceiver(deps: {
     return rows;
   }
   /** One stored copy of a blob's bytes: a legacy whole row or #439 chunks. */
-  type ByteCopy = { size: number; chunks: () => Iterable<Uint8Array> };
+  type ByteCopy = {
+    size: number;
+    chunks: () => Iterable<Uint8Array>;
+  };
   /**
    * A stored copy, "absent", or "invalid": a published manifest whose size is
    * not a safe non-negative integer. The manifest is checked on its own,
@@ -533,7 +542,10 @@ export function createReplicaReceiver(deps: {
     const size = binaryLength(db, namespace, id);
     return size === undefined
       ? "absent"
-      : { size, chunks: () => readBinaryChunks(db, namespace, id) };
+      : {
+          size,
+          chunks: () => readBinaryChunks(db, namespace, id),
+        };
   }
   /** Custody of batches still pending: legacy rows, then chunks, by batch. */
   function* pendingCopies(blobId: string): Generator<ByteCopy> {
@@ -579,6 +591,12 @@ export function createReplicaReceiver(deps: {
     }
     return length === size && `sha256:${sha.digest("hex")}` === digest;
   }
+  /** Every retained copy (canonical, then received) a blob has. */
+  function retainedCopies(blobId: string) {
+    return (["canonical", "received"] as const)
+      .map((namespace) => namespaceCopy(namespace, blobId))
+      .filter((copy) => copy !== "absent");
+  }
   /**
    * The one verified copy a blob is served from, or undefined. It accepts what
    * import and promotion accept: every retained copy (canonical, received)
@@ -591,9 +609,7 @@ export function createReplicaReceiver(deps: {
     size: number,
   ): ByteCopy | undefined {
     if (blobId !== digest) return undefined;
-    const retained = (["canonical", "received"] as const)
-      .map((namespace) => namespaceCopy(namespace, blobId))
-      .filter((copy) => copy !== "absent");
+    const retained = retainedCopies(blobId);
     if (retained.length)
       return retained.every(
         (copy) => copy !== "invalid" && copyVerifies(copy, digest, size),
@@ -717,6 +733,7 @@ export function createReplicaReceiver(deps: {
     input: ImportBlobs,
   ): ReplicaMergePlan {
     for (const op of envelope.operations) validateMapping(op);
+    assertSourceWritesOpen(envelope.operations);
     for (const blob of input.blobs ?? []) {
       if (hash(blob.bytes) !== blob.blobId)
         throw new Error("corrupt replica blob bytes");
@@ -808,6 +825,7 @@ export function createReplicaReceiver(deps: {
     },
     preview: {
       show(id, envelope, blobsJson) {
+        assertSourceWritesOpen(envelope.operations);
         const encoded = canonicalJson(envelope);
         const row = db
           .prepare(
@@ -892,6 +910,7 @@ export function createReplicaReceiver(deps: {
             throw new Error("corrupt replica blob bytes");
         const id = input.copy.id;
         return copyTransaction(input.credential, () => {
+          assertSourceWritesOpen(envelope.operations);
           const held = (blobId: string, size: number) =>
             verifyBinary(
               db,
@@ -1015,6 +1034,7 @@ export function createReplicaReceiver(deps: {
         })),
       ]);
       view.exclusive(() => {
+        assertSourceWritesOpen(envelope.operations);
         const previous = db
           .prepare("SELECT * FROM pdpp_replica_pending_batches WHERE id=?")
           .get(input.id) as PendingBatch | undefined;
@@ -1167,6 +1187,7 @@ export function createReplicaReceiver(deps: {
       });
     },
     readStore(input: { reader?: ReplicaReader } = {}): PdppReplicaReadStore & {
+      windowIdentity: object;
       connectionVisibility: typeof view.connectionVisibility;
       withReadSnapshot: typeof readSnapshot;
     } {
@@ -1184,6 +1205,7 @@ export function createReplicaReceiver(deps: {
       const canReadBlob = (id: string) =>
         view.hasBlobReference(id, reader, hasPreview());
       return {
+        windowIdentity: store,
         connectionVisibility: view.connectionVisibility,
         withReadSnapshot: readSnapshot,
         getRecord: (instance: string, stream: string, key: string) =>
@@ -1232,6 +1254,17 @@ export function createReplicaReceiver(deps: {
                 ? verifiedVisibleBlob(id)
                 : undefined;
           }),
+        // A window is offered only when no reference gate applies (the
+        // owner's own device). Behind the gate a window would have to prove
+        // what a whole read proves: that EVERY retained copy still verifies.
+        // That needs a full hash, which is the cost a window avoids, so a
+        // gated reader gets no window and the route reads the file whole.
+        getBlobRange: (id: string, start: number, endInclusive: number) =>
+          readSnapshot(() =>
+            !needsReferenceGate()
+              ? store.getBlobRange?.(id, start, endInclusive)
+              : undefined,
+          ),
         getBlobMeta: (id: string) =>
           readSnapshot(() => {
             // The enclosing snapshot carries blob-metadata reads atomically.
@@ -1349,6 +1382,9 @@ export function createReplicaReceiver(deps: {
     atomically<T>(run: () => T): T {
       return view.exclusive(run);
     },
+    /** Shared payload admission for transport writers that have no decoded source yet. */
+    assertSourceWriteOpen: store.assertSourceWriteOpen,
+    sourceWriteOpen: store.sourceWriteOpen,
     /** A full reconcile pass over retained history, finished in this call. */
     retry(input: { credential: unknown }): ReplicaMergePlan {
       authorize(input.credential);

@@ -39,9 +39,11 @@ control tombstone last. Two faults followed.
 6. **No second tombstone.** After the fence the control row is never written
    again by this delete, even when a reconnect superseded it.
 7. **Request answer.** `requestConnectionDelete` waits for the fence, then
-   answers `{deleteId, fenced}`. `fenced:false` means the registry did not
-   confirm the fence in time: the delete is saved and retried, but other devices
-   cannot see it yet.
+   answers `{deleteId, fenced}`. `fenced:false` means this server could not
+   confirm the fence before answering. The delete is saved and the server
+   keeps checking it. The fence may already have landed if the registry
+   accepted the tombstone but confirmation took longer than the wait. Other
+   devices can see the delete once they read the tombstone.
 8. **Bounded wait.** The request waits for the fence no longer than the resume
    loop's first wait (`deleteRetryMs.first`, 5 s by default, in `sync.ts`). That is
    the time after which the loop would look at a delete that has not landed, so
@@ -99,9 +101,9 @@ test and a latency-ratio test).
 
 ## Known limits
 
-- `NoLossAfterReq` fails in the model for every variant. A delete not yet visible
-  on the registry cannot protect later publishes, so the caller sees `fenced:false`.
-  Data published at the same generation before the fence is deleted by design.
+- `NoLossAfterReq` fails in the model for every variant. A delete only protects
+  later publishes once the registry records the fence. Data published at the
+  same generation before the fence is deleted by design.
 - If the deleting device never returns, rows of the ended lifetime stay and a
   reconnected device defers. The old order had the same hole. Follow-up: an
   orphan sweeper that any surface can run, or letting the publisher overwrite

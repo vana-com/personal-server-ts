@@ -4,7 +4,12 @@ import {
 } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { EndRequest, StreamObservation } from "./intake.js";
 import type { RunFinishStream } from "./run-finish-plan.js";
-import { rawEndInvalid, validateRawEnd, type RawEndError } from "./raw-end.js";
+import {
+  rawEndInvalid,
+  validateRawEnd,
+  type RawEndError,
+  type RawEndV1,
+} from "./raw-end.js";
 
 /** Core-owned final counts and delete history captured by durable intake. */
 export interface DurableRecordEvidence {
@@ -126,6 +131,33 @@ function reportHasGap(report: JsonValue | undefined): boolean {
   return r.required_keys.some((key) => !hydrated.has(canonicalJson(key)));
 }
 
+/**
+ * The streams a failed run names as the ones that failed, or `null` when the
+ * run did not fail that way: it succeeded, crashed, or cannot say which.
+ *
+ * Collection-failure SKIPs are complete evidence, not a capped diagnostic
+ * sample. Every one must be attributable to the selected set. A run-scoped
+ * failure withdraws certification; unknown streams were already rejected.
+ */
+export function certifiedFailedStreams(raw: RawEndV1): string[] | null {
+  if (
+    raw.done.status !== "failed" ||
+    raw.done.error?.code !== "stream_collection_failed"
+  )
+    return null;
+  const failed = new Set<string>();
+  for (const error of raw.errors) {
+    if (
+      error.kind !== "skip_result" ||
+      machineCode(error) !== "stream_collection_failed"
+    )
+      continue;
+    if (error.scope.kind !== "stream") return null;
+    failed.add(error.scope.stream);
+  }
+  return failed.size > 0 ? [...failed] : null;
+}
+
 /** Validate, bind to START selection, and derive record facts from durably captured batches. */
 export function normalizeRawEnd(
   body: unknown,
@@ -161,27 +193,9 @@ export function normalizeRawEnd(
     StreamObservation & { sourceAnswered?: boolean }
   > = Object.create(null);
   const proven: string[] = [];
-  // Collection-failure SKIPs are complete evidence, not a capped diagnostic
-  // sample. Every one must be attributable to the selected set. A run-scoped
-  // failure withdraws certification; unknown streams were already rejected.
-  const failureSkips = raw.errors.filter(
-    (e) =>
-      e.kind === "skip_result" && machineCode(e) === "stream_collection_failed",
-  );
-  const certified =
-    raw.done.status === "failed" &&
-    raw.done.error?.code === "stream_collection_failed" &&
-    failureSkips.length > 0 &&
-    failureSkips.every((e) => e.scope.kind === "stream");
-  const failed = certified
-    ? [
-        ...new Set(
-          failureSkips.flatMap((e) =>
-            e.scope.kind === "stream" ? [e.scope.stream] : [],
-          ),
-        ),
-      ]
-    : [];
+  const failedStreams = certifiedFailedStreams(raw);
+  const certified = failedStreams !== null;
+  const failed = failedStreams ?? [];
   const finish =
     raw.done.status === "succeeded"
       ? "completed"
@@ -251,6 +265,7 @@ export function normalizeRawEnd(
     streams,
     checkpoints: raw.checkpoints,
     lastBatch: raw.lastBatch,
+    ...(raw.finished === undefined ? {} : { finished: raw.finished }),
     provenFullStreams: proven.sort(),
   };
 }

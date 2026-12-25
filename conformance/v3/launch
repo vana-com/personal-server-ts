@@ -1,0 +1,493 @@
+#!/usr/bin/env bash
+# Copyright The PDP-Connect Contributors
+# SPDX-License-Identifier: Apache-2.0
+#
+# The launcher of the Personal Server's version 3 conformance kit (adapter contract, section 6.4): the Personal Server
+# as authorization and resource server, with Account in front of it as the owner's consent page.
+#
+#   launch prepare                print what `up` builds: the product digest and the Account commit (section 6.4)
+#   launch up [--config <json>]   build and boot both, write $PDPP_ENV_FILE once ready, stay in the foreground
+#   launch down                   stop both
+#   launch release                nothing left to remove after down; exits 0
+#
+# The suite sets PDPP_STATE_DIR, PDPP_ENV_FILE and one port per listener (PDPP_LISTEN_<NAME>). The suite seeds its own records through the ingest route, so `up` seeds none
+# (PDPP_VANA_SEED=none); it only sets the owner's storage mode, without which every record route answers 503.
+# Exit 3 means "not offered" (contract section 3.2): a configuration this launcher cannot apply yet.
+#
+# The run command passes the launcher only a short list of the runner's environment, and never a PDPP_ name, so
+# the caller hands over two values by --pass-env (README):
+#   VANA_ACCOUNT_CHECKOUT  an installed unity-surfaces checkout at ACCOUNT_COMMIT (default: where
+#                          scripts/vana-account.sh fetch puts it, ~/.cache/pdpp-conformance/unity-surfaces-<ACCOUNT_COMMIT>)
+#   VANA_PS_COMMIT         the Personal Server commit to build, when not suite.env's PERSONAL_SERVER_COMMIT
+#
+# Until the bring-up moves into this folder (GREEDY-PLAN-1215 row 44), `up` runs the existing launchers one folder up.
+set -euo pipefail
+
+HERE="$(cd -- "$(dirname -- "$0")" && pwd)"
+KIT="$(dirname -- "$HERE")"
+REPO="$(dirname -- "$KIT")"
+
+die() {
+  printf '[launch] %s\n' "$*" >&2
+  exit 1
+}
+not_offered() {
+  printf '[launch] not offered: %s\n' "$*" >&2
+  exit 3
+}
+port() {
+  local name="PDPP_LISTEN_$1"
+  if [ -n "${!name:-}" ]; then printf '%s' "${!name}"; else die "no port for listener $1"; fi
+}
+
+# A successful in-place reboot must republish the new boot's credentials before returning to the suite.
+refresh_boot_credentials() {
+  local fresh_env
+  : "${PDPP_ENV_FILE:?the suite sets PDPP_ENV_FILE}"
+  fresh_env="$("$KIT/scripts/vana-target.sh" env)" || die "could not read the restarted server environment"
+  (
+    unset PDPP_VANA_OWNER_TOKEN PDPP_VANA_OPERATOR_TOKEN
+    eval "$fresh_env" || exit 1
+    OWNER_TOKEN="${PDPP_VANA_OWNER_TOKEN:-}" OPERATOR_TOKEN="${PDPP_VANA_OPERATOR_TOKEN:-}" \
+      python3 -I "$HERE/hooks/life/refresh-boot-credentials.py" "$PDPP_ENV_FILE"
+  ) || die "could not publish the restarted server credentials"
+}
+
+# Keep the independent foreground supervisor alive during an intentional in-place restart.
+mark_server_restart() {
+  touch -- "$PDPP_STATE_DIR/clock-moving"
+  trap 'rm -f -- "$PDPP_STATE_DIR/clock-moving"' EXIT
+}
+
+# The Account checkout every verb that starts or stops Account names the same way: `down` removes the instance's slot
+# inside it, so a `down` that did not know the checkout would leave the slot (about 2 GB) behind.
+account_checkout() {
+  PDPP_VANA_ACCOUNT_CHECKOUT="${PDPP_VANA_ACCOUNT_CHECKOUT:-${VANA_ACCOUNT_CHECKOUT:-$HOME/.cache/pdpp-conformance/unity-surfaces-$ACCOUNT_COMMIT}}"
+  export PDPP_VANA_ACCOUNT_CHECKOUT
+}
+
+verb="${1:-}"
+[ $# -gt 0 ] && shift
+# The suite's own client listener (the listener named CALLBACK): the product registers its address as a redirect URI of the
+# clients it holds before the run, which the suite cannot register later (a redirect URI is matched exactly).
+if [ -n "${PDPP_LISTEN_CALLBACK:-}" ]; then export PDPP_VANA_SUITE_CALLBACK="http://127.0.0.1:$PDPP_LISTEN_CALLBACK/callback"; fi
+config='{}'
+fault_name=""
+fault_arg=""
+fault_change=""
+fault_grant=""
+fault_selector=""
+clock_mode=""
+clock_seconds=""
+# `fault <name> [--arg v]` (a named test-only fault, section 4.12) or `fault --change <name> --grant <id> [--selector v]`
+# (a change to one grant's stored record, section 6.4).
+if [ "$verb" = "fault" ] && [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; then
+  fault_name="$1"
+  shift
+fi
+while [ $# -gt 0 ]; do
+  case "$1" in
+  --config) config="${2:?--config needs a value}"; shift 2 ;;
+  --arg) fault_arg="${2:?--arg needs a value}"; shift 2 ;;
+  --change) fault_change="${2:?--change needs a value}"; shift 2 ;;
+  --grant) fault_grant="${2:?--grant needs a value}"; shift 2 ;;
+  --selector) fault_selector="${2:?--selector needs a value}"; shift 2 ;;
+  --advance) clock_mode=advance; clock_seconds="${2:?--advance needs seconds}"; shift 2 ;;
+  --set-back) clock_mode=set-back; clock_seconds="${2:?--set-back needs seconds}"; shift 2 ;;
+  *) die "unknown option $1" ;;
+  esac
+done
+
+: "${PDPP_STATE_DIR:?the suite sets PDPP_STATE_DIR}"
+# shellcheck disable=SC1091
+. "$KIT/suite.env"
+export PDPP_VANA_PS="$REPO" PDPP_VANA_REF="${VANA_PS_COMMIT:-$PERSONAL_SERVER_COMMIT}"
+export PDPP_VANA_TREE_PARK="$PDPP_STATE_DIR.tree-park"
+export PDPP_VANA_STATE_DIR="$PDPP_STATE_DIR/server" PDPP_VANA_ACCOUNT_STATE_DIR="$PDPP_STATE_DIR/account"
+export PDPP_VANA_SEED=none
+# This opt-in comparison run issues real short-lived access tokens. An explicit
+# suite-owned lifetimes build in the up verb still overrides this starting profile.
+case "${VANA_CONFORMANCE_ACCESS_PROFILE:-}" in
+  "") ;;
+  cache-bound) export PDPP_VANA_ACCESS_TOKEN_SECONDS=120 ;;
+  *) die "unknown conformance access profile" ;;
+esac
+# Opt in only for the measured read-limit cases; ordinary boots keep the product default.
+case "${VANA_CONFORMANCE_READ_PROFILE:-}" in
+  "") unset PDPP_VANA_CONFORMANCE_BOUNDED_READS ;;
+  # The suite hides every passed value in its report, so this must not be an ordinary word of the requirement text.
+  bounded-reads) export PDPP_VANA_CONFORMANCE_BOUNDED_READS=1 ;;
+  *) die "unknown conformance read profile" ;;
+esac
+FAKETIME_LIBRARY="${FAKETIME_LIBRARY:-/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1}"
+# Account entry: the kit's authorization routes (pushedRequest, consentEntry, review) are Account's, so the server must
+# name Account's authorize page and pushed-request endpoint in its metadata (vana-target.sh, "Account entry"). Without
+# this the server falls back to conformance/vana-entry.json ("personal-server") and advertises its own authorize route.
+export PDPP_VANA_ENTRY=account
+# The suite reaches Account at {app}, http://127.0.0.1:<port>; Next started with -H 127.0.0.1 names itself that way too,
+# so the server's metadata names the same origin.
+export PDPP_VANA_ACCOUNT_HOST=127.0.0.1
+
+keep_server_log() {
+  # The server's own log lines that carry no credential, kept beside the Account log the run keeps, so a refused request is
+  # read from the product's reason and not guessed from the page.
+  # Any run of 24 or more letters, digits, dashes or underscores (a token, a key) is replaced. A stop that finds no log (the
+  # end of the run removes it) leaves what a park kept.
+  [ -s "$PDPP_VANA_STATE_DIR/server.log" ] || return 0
+  tail -n 400 "$PDPP_VANA_STATE_DIR/server.log" | sed -E 's/[A-Za-z0-9_-]{24,}/<hidden>/g' >"$PDPP_VANA_ACCOUNT_STATE_DIR/server-refusals.log" || true
+  # Every boot's log, not only the last: a boot the run left (a restore, a clock move) keeps its refusals. The server's own
+  # owner address (an address, never a key) is kept unredacted in owners.log with the addresses the launcher gave this boot.
+  { printf '=== boot at %s\n' "$(date +%T)"; tail -n 400 "$PDPP_VANA_STATE_DIR/server.log" | sed -E 's/[A-Za-z0-9_-]{24,}/<hidden>/g'; } >>"$PDPP_VANA_ACCOUNT_STATE_DIR/server-refusals-all.log" || true
+  grep -A1 -E 'Server owner derived|Server account loaded' "$PDPP_VANA_STATE_DIR/server.log" | grep -E 'owner:|serverAddress:' | sed -E 's/^/server-log /' >>"$PDPP_VANA_ACCOUNT_STATE_DIR/owners.log" || true
+}
+
+# The suite stops the product (SIGTERM) to copy or restore its state folder and starts it again, so a stop in the middle of a
+# run only parks the product: its store and keys stay. `down` is the end of the run and removes everything.
+park_all() {
+  keep_server_log
+  # The server first, for the reason given in stop_all.
+  "$KIT/scripts/vana-target.sh" park || true
+  # Account stays up: the product's next start finds it running (vana-account.sh up reuses a live Account, its database and
+  # its Gateway fake), which keeps a restart inside the life of a single-use code. `down` stops it.
+}
+
+stop_all() {
+  keep_server_log
+  # The server first: the suite gives the launcher five seconds after SIGTERM before it kills the group, and the server runs
+  # in its own session, so a kill that lands while Account is still stopping would leave the server answering.
+  "$KIT/scripts/vana-target.sh" stop || true
+  "$KIT/scripts/vana-account.sh" stop || true
+}
+
+case "$verb" in
+prepare)
+  # Section 6.4: the last stdout line names what `up` builds. The product is the Personal Server's own files (product-paths)
+  # at the commit vana-target.sh checks out, digested as the suite's scripts/product-pin.sh digests a pin; Account is the
+  # commit of the checkout `up` runs. A build this cannot name exactly (a second ref merged in, no Account checkout) reports
+  # nothing, and the run then accepts no signed item.
+  if [ -n "${PDPP_VANA_RS_REF:-}" ]; then
+    printf '[launch] prepare: PDPP_VANA_RS_REF merges a second ref into the build; no single commit to report\n' >&2
+    exit 0
+  fi
+  ref="$(git -C "$REPO" rev-parse --verify "$PDPP_VANA_REF^{commit}")" || die "the commit to build, $PDPP_VANA_REF, is not in $REPO"
+  # A branch or tag can move between this report and the build, so only a full commit id is named.
+  if ! printf '%s' "$PDPP_VANA_REF" | grep -Eq '^[0-9a-f]{40}$'; then
+    printf '[launch] prepare: %s is not a full commit id, so the build may not be that commit; nothing to report\n' "$PDPP_VANA_REF" >&2
+    exit 0
+  fi
+  paths=()
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%%#*}"
+    line="$(printf '%s' "$line" | tr -d ' \t\r')"
+    [ -z "$line" ] || paths+=("$line")
+  done <"$HERE/product-paths"
+  [ "${#paths[@]}" -gt 0 ] || die "product-paths names no path"
+  listing="$(git -C "$REPO" ls-tree -r -z "$ref" -- "${paths[@]}" | tr '\0' '\n')"
+  [ -n "$listing" ] || die "no file of product-paths is committed at $ref"
+  product="sha256:$(printf '%s\n' "$listing" | LC_ALL=C sort | sha256sum | cut -d' ' -f1)"
+  account_checkout
+  if ! account="$(git -C "$PDPP_VANA_ACCOUNT_CHECKOUT" rev-parse --verify 'HEAD^{commit}' 2>/dev/null)"; then
+    printf '[launch] prepare: no Account checkout at %s; nothing to report\n' "$PDPP_VANA_ACCOUNT_CHECKOUT" >&2
+    exit 0
+  fi
+  # Only a checkout that `scripts/vana-account.sh fetch` made names a build: fetch checked out exactly this commit,
+  # installed its dependencies from the commit's lockfile (--frozen-lockfile) and only then wrote <checkout>.ready.
+  # Another checkout (a developer's, or CI's checkout of a pull request) may hold dependencies installed for other code.
+  account_dir="${PDPP_VANA_ACCOUNT_CHECKOUT%/}"
+  if [ "$(basename "$account_dir")" != "unity-surfaces-$account" ] || [ ! -e "$account_dir.ready" ]; then
+    printf '[launch] prepare: %s is not a checkout that fetch installed at commit %s; nothing to report\n' "$account_dir" "$account" >&2
+    exit 0
+  fi
+  # `up` runs Account from the checkout's files, not from its commit: a changed tracked file anywhere in the checkout
+  # (Account builds on the workspace's packages), or a new or ignored file in apps/account (copied into the slot), means
+  # the code that runs is not that commit. Only what `next dev` and tsc write there themselves is allowed.
+  if ! tracked="$(git -C "$account_dir" status --porcelain --untracked-files=no)" ||
+    ! own="$(git -C "$account_dir" status --porcelain --ignored=matching --untracked-files=all -- apps/account)"; then
+    printf '[launch] prepare: git could not read the state of the Account checkout at %s; nothing to report\n' "$account_dir" >&2
+    exit 0
+  fi
+  # grep exits 1 when every entry is allowed; any other failure reports nothing.
+  own="$(printf '%s\n' "$own" | { grep -Ev '^!! apps/account/(node_modules/|\.next/|next-env\.d\.ts$|tsconfig\.tsbuildinfo$)' || [ $? -eq 1 ]; })" || {
+    printf '[launch] prepare: could not filter the state of the Account checkout at %s; nothing to report\n' "$account_dir" >&2
+    exit 0
+  }
+  if [ -n "$tracked" ] || [ -n "$own" ]; then
+    printf '[launch] prepare: the Account checkout at %s has local changes, so it does not run commit %s; nothing to report\n' "$account_dir" "$account" >&2
+    exit 0
+  fi
+  printf '{"built":{"product":"%s","components":{"account":"%s"}}}\n' "$product" "$account"
+  ;;
+up)
+  : "${PDPP_ENV_FILE:?the suite sets PDPP_ENV_FILE}"
+  # The configuration the case needs (contract section 4.1), as typed values. The default is {}.
+  # Builds: durable needs nothing, because every boot keeps its state under $PDPP_STATE_DIR/server and a stopped server
+  # boots again on it (the stored-state builds below rely on that). lifetimes sets the access-token lifetime only. Any
+  # other name is refused with exit 3 as unknown.
+  # Every boot registers the confidential client with a fresh secret known to this run alone (as the signed adapter did),
+  # so a case that asks as the confidential client needs no build of its own.
+  # The secret stays the same each time this instance starts again, so a value the suite read at an earlier start still holds.
+  secret_file="$PDPP_STATE_DIR/confidential-client-secret"
+  if [ ! -s "$secret_file" ]; then
+    (umask 077 && openssl rand -hex 32 >"$secret_file.tmp" && mv -- "$secret_file.tmp" "$secret_file")
+  fi
+  confidential_secret="$(cat -- "$secret_file")"
+  export PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET="$confidential_secret"
+  applied="$(CONFIG="$config" python3 -I -c '
+import json, os, sys
+c = json.loads(os.environ["CONFIG"] or "{}")
+unknown = sorted(set(c) - {"durable", "confidentialClient", "lifetimes", "historyLoss", "storeFault", "traceConnects", "secondOwner"})
+if unknown: print("unknown:" + ",".join(unknown)); sys.exit()
+lt = c.get("lifetimes")
+if lt:
+    # The main boot sets the access-token lifetime (pdpp.accessTokenTtlSeconds); no other lifetime has a setting there.
+    other = sorted(set(lt) - {"accessToken"})
+    if other: print("unknown:lifetimes." + ",".join(other)); sys.exit()
+    print("lifetimes:%d" % int(lt["accessToken"])); sys.exit()
+print("confidential" if c.get("confidentialClient") else "default")')"
+  # traceConnects: the server runs under strace (vana-target.sh launch_server), which records every connect call it makes from
+  # outside the process; the faults outbound-mark and outbound-since read that file. A boot without it keeps no file.
+  if [ "$(CONFIG="$config" python3 -I -c 'import json, os; print("1" if json.loads(os.environ["CONFIG"] or "{}").get("traceConnects") else "")')" = 1 ]; then
+    command -v strace >/dev/null || not_offered "configuration traceConnects (no strace on this host)"
+    export PDPP_VANA_TRACE_CONNECTS="$PDPP_STATE_DIR/outbound-connects.trace"
+    : > "$PDPP_VANA_TRACE_CONNECTS"
+  else
+    rm -f -- "$PDPP_STATE_DIR/outbound-connects.trace"
+  fi
+  # A stored-state build (historyLoss, storeFault): boot once, stop, make the fault on the stopped server's files with
+  # hooks/life/state-fault.mjs, boot again on them. The fault name, or empty.
+  fault="$(CONFIG="$config" python3 -I -c '
+import json, os
+c = json.loads(os.environ["CONFIG"] or "{}")
+f = c.get("storeFault")
+print("history-loss" if c.get("historyLoss") else f if isinstance(f, str) else "")')"
+  state_fault="$HERE/hooks/life/state-fault.mjs"
+  [ -z "$fault" ] || [ -f "$state_fault" ] || not_offered "configuration with stored-state fault $fault (no hooks/life/state-fault.mjs)"
+  case "$applied" in
+  unknown:*) not_offered "configuration ${applied#unknown:}" ;;
+  lifetimes:*) export PDPP_VANA_ACCESS_TOKEN_SECONDS="${applied#lifetimes:}" ;;
+  confidential) ;;
+  esac
+  account_checkout
+  [ -f "$PDPP_VANA_ACCOUNT_CHECKOUT/apps/account/package.json" ] ||
+    die "no installed Account checkout at $PDPP_VANA_ACCOUNT_CHECKOUT (conformance/scripts/vana-account.sh fetch installs one at ACCOUNT_COMMIT)"
+  # A wall clock set back by the fault wall-clock-offset stays set for every start of this instance (libfaketime, server only).
+  if [ -s "$PDPP_STATE_DIR/wall-clock-offset" ]; then
+    PDPP_VANA_WALL_CLOCK_OFFSET="$(tr -dc '0-9-' < "$PDPP_STATE_DIR/wall-clock-offset")"
+    export PDPP_VANA_WALL_CLOCK_OFFSET PDPP_VANA_FAKETIME_LIBRARY="$FAKETIME_LIBRARY"
+  fi
+  PDPP_VANA_PORT="$(port HTTP)"
+  PDPP_VANA_ACCOUNT_PORT="$(port APP)"
+  PDPP_VANA_ACCOUNT_DB_PORT="$(port ACCOUNT_DB)"
+  PDPP_VANA_ACCOUNT_GATEWAY_PORT="$(port GATEWAY)"
+  export PDPP_VANA_PORT PDPP_VANA_ACCOUNT_PORT PDPP_VANA_ACCOUNT_DB_PORT PDPP_VANA_ACCOUNT_GATEWAY_PORT
+  # Each instance runs Account from its own copy of the app (vana-account.sh slot): several `next dev` servers in one app
+  # directory share one .next, and none of them serves. The Account port is unique to this instance on this machine.
+  export PDPP_VANA_ACCOUNT_SLOT="p$PDPP_VANA_ACCOUNT_PORT"
+  mkdir -p -- "$PDPP_VANA_STATE_DIR" "$PDPP_VANA_ACCOUNT_STATE_DIR"
+
+  trap 'park_all; exit 0' TERM INT
+  # A state folder the suite put back from its copy is a new folder: record it as this run's own before `up` checks.
+  if [ -f "$PDPP_VANA_STATE_DIR/.pdpp-state-owner" ] && [ ! -L "$PDPP_VANA_STATE_DIR/.pdpp-state-owner" ] && [ ! -L "$PDPP_VANA_STATE_DIR" ]; then
+    stat -c '%d:%i' -- "$PDPP_VANA_STATE_DIR" > "$PDPP_VANA_STATE_DIR/.pdpp-state-owner"
+  fi
+  "$KIT/scripts/vana-target.sh" up >&2
+  if [ -n "$fault" ]; then
+    "$KIT/scripts/vana-target.sh" halt >&2
+    fault_rc=0
+    node "$state_fault" "$fault" "$PDPP_VANA_STATE_DIR" >&2 || fault_rc=$?
+    case "$fault_rc" in
+    0) ;;
+    3) stop_all; not_offered "stored-state fault $fault" ;;
+    *) stop_all; die "the stored-state fault $fault failed (exit $fault_rc)" ;;
+    esac
+    "$KIT/scripts/vana-target.sh" reboot >&2
+  fi
+  target_env="$("$KIT/scripts/vana-target.sh" env)"
+  (eval "$target_env" && "$KIT/scripts/vana-account.sh" up) >&2
+  account_env="$("$KIT/scripts/vana-account.sh" env)"
+
+  # The env file holds only the names in launcher.envNames of the assembled parameters (parameters.base.json and
+  # parts/pages.json; contract section 6.4).
+  (
+    eval "$target_env"
+    eval "$account_env"
+    printf 'up %s owner=%s derived=%s account=%s\n' "$(date +%T)" "${PDPP_VANA_OWNER_ADDRESS:-}" "${PDPP_VANA_OWNER_ADDRESS_DERIVED:-}" "${PDPP_VANA_ACCOUNT_OWNER_ADDRESS:-}" >>"$PDPP_VANA_ACCOUNT_STATE_DIR/owners.log"
+    # OWNER_ADDRESS: the server owner's address in lower case, the form the server's own connection handles use
+    # (<source>:<owner>); connectionAliases in parts/res.json names it. ACCOUNT_SESSION: the owner's Account session
+    # cookie value (vana_account_session) from vana-account.sh env; parts/pages.json signs the page tasks in with it.
+    # The second owner is provisioned on every boot (vana-account.sh writes their wallet, user row and session beside
+    # the first owner's), so the secondOwner configuration needs no separate boot: SECOND_OWNER_SESSION is their
+    # Account session cookie value, SECOND_OWNER_ADDRESS their wallet address in lower case, and
+    # SECOND_OWNER_SIGNER_KEY their wallet key, as the first owner's three values are named.
+    OWNER_TOKEN="$PDPP_VANA_OWNER_TOKEN" OPERATOR_TOKEN="$PDPP_VANA_OPERATOR_TOKEN" \
+      CONFIDENTIAL_CLIENT_SECRET="$confidential_secret" OWNER_SIGNER_KEY="${PDPP_VANA_OWNER_KEY:-}" \
+      PRODUCT_BUILD_COMMIT="${PDPP_VANA_TARGET_COMMIT:-}" \
+      ACCOUNT_SESSION="${PDPP_VANA_ACCOUNT_SESSION:-}" \
+      SECOND_OWNER_SESSION="${PDPP_VANA_ACCOUNT_SESSION2:-}" \
+      SECOND_OWNER_ADDRESS="$(printf '%s' "${PDPP_VANA_OWNER2_ADDRESS:-}" | tr '[:upper:]' '[:lower:]')" \
+      SECOND_OWNER_SIGNER_KEY="${PDPP_VANA_OWNER2_KEY:-}" \
+      OWNER_ADDRESS="$(printf '%s' "${PDPP_VANA_OWNER_ADDRESS:-}" | tr '[:upper:]' '[:lower:]')" python3 -I -c '
+import json, os
+names = ["PRODUCT_BUILD_COMMIT", "OWNER_TOKEN", "OPERATOR_TOKEN", "CONFIDENTIAL_CLIENT_SECRET", "OWNER_SIGNER_KEY", "OWNER_ADDRESS", "ACCOUNT_SESSION", "SECOND_OWNER_SESSION", "SECOND_OWNER_ADDRESS", "SECOND_OWNER_SIGNER_KEY"]
+print(json.dumps({n: os.environ[n] for n in names if os.environ.get(n)}))'
+  ) > "$PDPP_ENV_FILE.tmp"
+  chmod 600 -- "$PDPP_ENV_FILE.tmp"
+  mv -- "$PDPP_ENV_FILE.tmp" "$PDPP_ENV_FILE"
+
+  # Foreground until the suite stops the group. The server runs in its own session (vana-target.sh spawn_detached),
+  # so `down` on SIGTERM is what stops it; a SIGKILL of this group leaves it running (PENDING.md, item 1).
+  # A clock move (the `clock` verb) stops and starts the server again: the recorded pid is read again on every pass, and a
+  # pass that finds the server gone while the move marker exists waits for the new one.
+  rm -f -- "$PDPP_STATE_DIR/clock-offset" "$PDPP_STATE_DIR/clock-moving"
+  pid=""
+  while :; do
+    if [ ! -e "$PDPP_STATE_DIR/clock-moving" ]; then
+      next="$(cat -- "$PDPP_VANA_STATE_DIR/server.pid" 2>/dev/null || true)"
+      [ -z "$next" ] || pid="$next"
+      if ! kill -0 "$pid" 2>/dev/null && [ ! -e "$PDPP_STATE_DIR/clock-moving" ]; then
+        # A whole restart can also finish between the marker and PID reads.
+        # Use the replacement PID before concluding that the service stopped.
+        next="$(cat -- "$PDPP_VANA_STATE_DIR/server.pid" 2>/dev/null || true)"
+        [ -z "$next" ] || pid="$next"
+        if ! kill -0 "$pid" 2>/dev/null && [ ! -e "$PDPP_STATE_DIR/clock-moving" ]; then
+          die "the Personal Server (PID $pid) stopped"
+        fi
+      fi
+    fi
+    sleep 2 &
+    wait $! || true
+  done
+  ;;
+fault)
+  if [ -n "$fault_change" ]; then
+    # A stored-grant change on the running instance (contract section 6.4): stop the server, change the stored record of one
+    # grant with hooks/life/state-fault.mjs, start the server again on the same state. Account keeps running: it holds no
+    # grant state. The hook prints {"before": ..., "after": ...} read from the file; that is this verb's whole stdout.
+    [ -n "$fault_change" ] && [ -n "$fault_grant" ] || die "fault takes --change and --grant"
+    PDPP_VANA_PORT="$(port HTTP)"
+    PDPP_VANA_ACCOUNT_PORT="$(port APP)"
+    PDPP_VANA_ACCOUNT_DB_PORT="$(port ACCOUNT_DB)"
+    PDPP_VANA_ACCOUNT_GATEWAY_PORT="$(port GATEWAY)"
+    export PDPP_VANA_PORT PDPP_VANA_ACCOUNT_PORT PDPP_VANA_ACCOUNT_DB_PORT PDPP_VANA_ACCOUNT_GATEWAY_PORT
+    export PDPP_VANA_ACCOUNT_SLOT="p$PDPP_VANA_ACCOUNT_PORT"
+    state_fault="$HERE/hooks/life/state-fault.mjs"
+    [ -f "$state_fault" ] || not_offered "stored-state fault $fault_change (no hooks/life/state-fault.mjs)"
+    mark_server_restart
+    "$KIT/scripts/vana-target.sh" halt >&2
+    fault_out="$(mktemp)"
+    fault_rc=0
+    node "$state_fault" stored-change "$PDPP_VANA_STATE_DIR" "$fault_change" "$fault_grant" ${fault_selector:+"$fault_selector"} >"$fault_out" || fault_rc=$?
+    "$KIT/scripts/vana-target.sh" reboot >&2 || die "the server did not start again after the stored-state fault $fault_change"
+    refresh_boot_credentials
+    case "$fault_rc" in
+    0) cat -- "$fault_out"; rm -f -- "$fault_out" ;;
+    3) rm -f -- "$fault_out"; not_offered "stored-state fault $fault_change" ;;
+    *) rm -f -- "$fault_out"; die "the stored-state fault $fault_change failed (exit $fault_rc)" ;;
+    esac
+  else
+    # Test-only faults (suite adapter contract section 4.12). The suite stops the instance first for the stored-state faults;
+    # history-devices may run either way. Names the kit does not offer exit 3.
+    state_fault="$HERE/hooks/life/state-fault.mjs"
+    case "$fault_name" in
+    history-loss) node "$state_fault" history-loss "$PDPP_STATE_DIR/server" >&2 ;;
+    store-version-unsupported) node "$state_fault" unsupported-version "$PDPP_STATE_DIR/server" >&2 ;;
+    store-shape-malformed) node "$state_fault" malformed-shape "$PDPP_STATE_DIR/server" >&2 ;;
+    store-emptied) node "$state_fault" empty-store "$PDPP_STATE_DIR/server" >&2 ;;
+    store-binding-absent) node "$state_fault" stored-change "$PDPP_STATE_DIR/server" binding-absent "${fault_arg:?store-binding-absent needs --arg <grant id>}" >&2 ;;
+    database-copy) node "$state_fault" db-copy "$PDPP_STATE_DIR/server" "${fault_arg:?database-copy needs --arg <id>}" >&2 ;;
+    database-restore) node "$state_fault" db-restore "$PDPP_STATE_DIR/server" "${fault_arg:?database-restore needs --arg <id>}" >&2 ;;
+    wall-clock-offset)
+      # The wall clock the server reads, as libfaketime shifts it (the library is the host's; without it the fault is not offered).
+      [ -r "$FAKETIME_LIBRARY" ] || not_offered "fault wall-clock-offset (no libfaketime at $FAKETIME_LIBRARY)"
+      case "${fault_arg:-}" in '' | *[!0-9-]* | *-*-* ) die "wall-clock-offset needs --arg <whole seconds>" ;; esac
+      # 0 sets the clock right: no file, so the next start reads the machine's own clock (libfaketime rejects a bare 0s).
+      if [ "$fault_arg" = 0 ]; then rm -f -- "$PDPP_STATE_DIR/wall-clock-offset"; else printf '%s\n' "$fault_arg" > "$PDPP_STATE_DIR/wall-clock-offset"; fi ;;
+    history-devices) node "$state_fault" history-devices "$PDPP_STATE_DIR/server" ;;
+    outbound-mark | outbound-since)
+      # The server's outbound internet connections, from the strace file a boot with traceConnects keeps (contract 4.12).
+      [ -f "$PDPP_STATE_DIR/outbound-connects.trace" ] || not_offered "fault $fault_name (the instance was not started with traceConnects)"
+      python3 -I - "$fault_name" "$PDPP_STATE_DIR/outbound-connects.trace" "${fault_arg:-0}" <<'PY'
+import json, re, sys
+name, path, arg = sys.argv[1:4]
+lines = open(path, errors="replace").read().split("\n")
+if name == "outbound-mark":
+    print(len(lines) - 1)
+    sys.exit()
+pattern = re.compile(r"connect\(\d+, \{sa_family=AF_(INET6?), sin6?_port=htons\((\d+)\)[^}]*?(?:inet_addr\(\"([^\"]+)\"\)|inet_pton\(AF_INET6, \"([^\"]+)\")")
+found = []
+for line in lines[int(arg):]:
+    hit = pattern.search(line)
+    if hit:
+        found.append({"family": "inet6" if hit.group(1) == "INET6" else "inet", "address": hit.group(3) or hit.group(4) or "", "port": int(hit.group(2))})
+print(json.dumps(found))
+PY
+      ;;
+    child-write-arm | child-write-observe | pending-action-write-arm | pending-action-write-observe | evidence-write-arm | evidence-write-release | serving-instance)
+      # Write faults made by the operating system from outside the running server (sudo -n strace / mount); exit 3 without sudo.
+      node "$HERE/hooks/life/write-fault.mjs" "$fault_name" "$PDPP_STATE_DIR" ${fault_arg:+"$fault_arg"} || fault_rc=$?
+      exit "${fault_rc:-0}" ;;
+    operator-receipt)
+      # Typed, redacted operator receipt for one Request-Id; the hook matches the raw log line and emits no raw line.
+      node "$HERE/hooks/res/operator-receipt.mjs" "$PDPP_STATE_DIR/server" "${fault_arg:?operator-receipt needs --arg <json>}" ;;
+    restart-server)
+      # Restart in place; Account stays up.
+      PDPP_VANA_PORT="$(port HTTP)"; export PDPP_VANA_PORT
+      mark_server_restart
+      "$KIT/scripts/vana-target.sh" halt >&2
+      "$KIT/scripts/vana-target.sh" reboot >&2 || die "the server did not start again after restart-server"
+      refresh_boot_credentials ;;
+    record-store-fault | record-store-repair)
+      # Damage/repair the record store on the stopped server (hooks/life/state-fault.mjs), then boot again.
+      PDPP_VANA_PORT="$(port HTTP)"; export PDPP_VANA_PORT
+      mark_server_restart
+      "$KIT/scripts/vana-target.sh" halt >&2
+      if [ "$fault_name" = record-store-fault ]; then node "$state_fault" internal-fault "$PDPP_STATE_DIR/server" >&2;
+      else node "$state_fault" internal-fault-repair "$PDPP_STATE_DIR/server" >&2; node "$state_fault" internal-fault-discard "$PDPP_STATE_DIR/server" >&2; fi
+      "$KIT/scripts/vana-target.sh" reboot >&2 || die "the server did not start again after $fault_name"
+      refresh_boot_credentials ;;
+    stream-completeness | stream-complete)
+      # One stream's completion receipt, read from the store (read-only) or recorded through the owner route.
+      verb_of="read"; [ "$fault_name" = stream-complete ] && verb_of="complete"
+      owner_boot="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("OWNER_TOKEN",""))' "$PDPP_ENV_FILE")"
+      node "$HERE/hooks/res/stream-completion.mjs" "$verb_of" "$PDPP_STATE_DIR/server" "${fault_arg:?$fault_name needs --arg <json>}" "http://127.0.0.1:$(port HTTP)" "$owner_boot" || fault_rc=$?
+      exit "${fault_rc:-0}" ;;
+    *) not_offered "fault $fault_name" ;;
+    esac
+  fi
+  ;;
+clock)
+  # Section 4.8 D1: the server's wall clock moved from outside it. libfaketime moves the realtime clock of a server
+  # started again (vana-target.sh reboot with PDPP_VANA_FAKETIME_OFFSET); offsets add up until `up` runs again.
+  [ -n "$clock_mode" ] || die "clock needs --advance or --set-back"
+  [[ "$clock_seconds" =~ ^[0-9]+$ ]] && [ "$clock_seconds" -gt 0 ] || die "clock takes a whole number of seconds above 0"
+  [ -f /usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1 ] || not_offered "clock (no libfaketime on this host)"
+  offset_file="$PDPP_STATE_DIR/clock-offset"
+  offset="$(cat -- "$offset_file" 2>/dev/null || echo 0)"
+  if [ "$clock_mode" = advance ]; then offset=$((offset + clock_seconds)); else offset=$((offset - clock_seconds)); fi
+  : "${PDPP_ENV_FILE:?the suite sets PDPP_ENV_FILE}"
+  PDPP_VANA_PORT="$(port HTTP)"
+  export PDPP_VANA_PORT
+  # The server boots again with the confidential client's secret it was registered with at `up`, so grants held by that client still authenticate.
+  if [ -s "$PDPP_STATE_DIR/confidential-client-secret" ]; then
+    PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET="$(cat -- "$PDPP_STATE_DIR/confidential-client-secret")"
+    export PDPP_VANA_CONFIDENTIAL_CLIENT_SECRET
+  fi
+  mark_server_restart
+  "$KIT/scripts/vana-target.sh" halt >&2
+  PDPP_VANA_FAKETIME_OFFSET="$offset" "$KIT/scripts/vana-target.sh" reboot >&2
+  printf '%s' "$offset" > "$offset_file"
+  refresh_boot_credentials
+  ;;
+down)
+  # The Account database's container is named by its port and the app's directory by its slot: a `down` of its own (not the
+  # `up` that started them) names both again from the ports the suite passes every verb, or the container stays running.
+  if [ -n "${PDPP_LISTEN_ACCOUNT_DB:-}" ] && [ -n "${PDPP_LISTEN_APP:-}" ]; then
+    export PDPP_VANA_ACCOUNT_DB_PORT="$PDPP_LISTEN_ACCOUNT_DB" PDPP_VANA_ACCOUNT_PORT="$PDPP_LISTEN_APP"
+    export PDPP_VANA_ACCOUNT_SLOT="p$PDPP_LISTEN_APP"
+  fi
+  account_checkout
+  stop_all
+  ;;
+release) exit 0 ;;
+*) not_offered "verb ${verb:-<none>}" ;;
+esac

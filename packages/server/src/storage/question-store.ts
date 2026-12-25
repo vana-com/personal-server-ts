@@ -5,6 +5,7 @@
  */
 
 import type Database from "better-sqlite3";
+import { randomUUID } from "node:crypto";
 import {
   matchesQuestionFilter,
   type AnswerShape,
@@ -12,11 +13,13 @@ import {
   type QuestionRegisteredBy,
   type QuestionRegistration,
   type QuestionStore,
+  type StoredQuestionRegistration,
 } from "@opendatalabs/personal-server-ts-core/derivatives";
 
 const CREATE_TABLE_SQL = `
 CREATE TABLE IF NOT EXISTS derivative_questions (
   question_id TEXT PRIMARY KEY,
+  generation TEXT NOT NULL,
   derived_scope TEXT NOT NULL,
   source_scopes TEXT NOT NULL,
   question TEXT NOT NULL,
@@ -70,6 +73,7 @@ const ADD_RECOMPUTE_COLUMN_SQL =
 
 interface Row {
   question_id: string;
+  generation: string;
   derived_scope: string;
   source_scopes: string;
   question: string;
@@ -87,9 +91,10 @@ interface Row {
   derived_collected_at: string | null;
 }
 
-function toRegistration(row: Row): QuestionRegistration {
+function toRegistration(row: Row): StoredQuestionRegistration {
   return {
     questionId: row.question_id,
+    generation: row.generation,
     derivedScope: row.derived_scope,
     sourceScopes: JSON.parse(row.source_scopes) as string[],
     question: row.question,
@@ -123,6 +128,14 @@ export function createSqliteQuestionStore(
   if (!columns.some((column) => column.name === "recompute")) {
     db.exec(ADD_RECOMPUTE_COLUMN_SQL);
   }
+  if (!columns.some((column) => column.name === "generation")) {
+    db.transaction(() => {
+      db.exec("ALTER TABLE derivative_questions ADD COLUMN generation TEXT");
+      db.exec(
+        "UPDATE derivative_questions SET generation = lower(hex(randomblob(16)))",
+      );
+    })();
+  }
 
   const listAll = db.prepare(
     "SELECT * FROM derivative_questions ORDER BY created_at ASC, question_id ASC",
@@ -137,11 +150,11 @@ export function createSqliteQuestionStore(
   );
   const insertOne = db.prepare(`
     INSERT INTO derivative_questions (
-      question_id, derived_scope, source_scopes, question, model, answer_shape,
+      question_id, generation, derived_scope, source_scopes, question, model, answer_shape,
       recompute, registered_by, status, error, error_code, created_at, updated_at,
       last_computed_at, derived_version, derived_collected_at
     ) VALUES (
-      @question_id, @derived_scope, @source_scopes, @question, @model,
+      @question_id, @generation, @derived_scope, @source_scopes, @question, @model,
       @answer_shape, @recompute, @registered_by, @status, @error, @error_code,
       @created_at, @updated_at,
       @last_computed_at, @derived_version, @derived_collected_at
@@ -155,7 +168,7 @@ export function createSqliteQuestionStore(
       last_computed_at = @last_computed_at,
       derived_version = @derived_version,
       derived_collected_at = @derived_collected_at
-    WHERE question_id = @question_id`);
+    WHERE question_id = @question_id AND generation = @generation`);
   const deleteOne = db.prepare(
     "DELETE FROM derivative_questions WHERE question_id = ?",
   );
@@ -177,6 +190,7 @@ export function createSqliteQuestionStore(
     async insert(registration) {
       insertOne.run({
         question_id: registration.questionId,
+        generation: randomUUID(),
         derived_scope: registration.derivedScope,
         source_scopes: JSON.stringify(registration.sourceScopes),
         question: registration.question,
@@ -196,12 +210,18 @@ export function createSqliteQuestionStore(
         derived_collected_at: registration.derivedCollectedAt,
       });
     },
-    async update(questionId, patch) {
+    async update(questionId, patch, expectedGeneration) {
       const current = getOne.get(questionId) as Row | undefined;
-      if (!current) return null;
+      if (
+        !current ||
+        (expectedGeneration !== undefined &&
+          current.generation !== expectedGeneration)
+      )
+        return null;
       const merged = { ...toRegistration(current), ...patch };
-      updateOne.run({
+      const updated = updateOne.run({
         question_id: questionId,
+        generation: current.generation,
         status: merged.status,
         error: merged.error,
         error_code: merged.errorCode ?? null,
@@ -210,7 +230,7 @@ export function createSqliteQuestionStore(
         derived_version: merged.derivedVersion,
         derived_collected_at: merged.derivedCollectedAt,
       });
-      return merged;
+      return updated.changes > 0 ? merged : null;
     },
     async delete(questionId) {
       return deleteOne.run(questionId).changes > 0;

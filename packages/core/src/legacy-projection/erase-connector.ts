@@ -9,9 +9,15 @@
 
 import { LEGACY_SCOPE_BINDINGS, legacyBindingsForProfile } from "./index.js";
 import type { DataStoragePort } from "../ports/index.js";
+import type { StreamScopeResolver } from "../stream-sync-read/scope-resolution.js";
 
-/** The legacy scopes bound to `connector`, in table order. */
-export function legacyScopesOfConnector(connector: string): string[] {
+/** Connector-specific destructive scope names under verified declarations. */
+export function legacyScopesOfConnector(
+  connector: string,
+  streamScopes?: Pick<StreamScopeResolver, "connectorDeleteScopeNamesFor">,
+): string[] {
+  if (streamScopes)
+    return [...streamScopes.connectorDeleteScopeNamesFor(connector)];
   const scopes = new Set(legacyBindingsForProfile(connector).keys());
   for (const [scope, binding] of LEGACY_SCOPE_BINDINGS) {
     if (binding.pdppSource.endsWith(`/${connector}`)) scopes.add(scope);

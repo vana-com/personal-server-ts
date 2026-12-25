@@ -255,6 +255,7 @@ async function makeServerSide(
     config,
     serverOwner,
     serverAccount,
+    serverAccountKind: "server-key",
   });
   const signer = createServerSigner(serverAccount, signerGatewayConfig);
   return {
@@ -395,7 +396,7 @@ async function main(): Promise<void> {
       storageAdapter: serverA.storageAdapter,
       gateway,
       signer: serverA.signer,
-      masterKey,
+      keyring: { legacyMasterSig: masterKey },
       serverOwner,
       logger,
     });
@@ -442,7 +443,7 @@ async function main(): Promise<void> {
           storageAdapter: serverB.storageAdapter,
           gateway,
           cursor,
-          masterKey,
+          keyring: { legacyMasterSig: masterKey },
           serverOwner,
           logger,
         });
@@ -496,7 +497,7 @@ async function main(): Promise<void> {
       storageAdapter: serverB.storageAdapter,
       gateway,
       cursor,
-      masterKey,
+      keyring: { legacyMasterSig: masterKey },
       serverOwner,
       logger,
     });

@@ -108,6 +108,24 @@ describe("Personal Server client helpers", () => {
     expect(info.urls.registration).toBe("http://localhost:34123");
   });
 
+  it("keeps registration status when owner identity is withheld", () => {
+    const info = createPersonalServerInfoFromHealth({
+      kind: "node",
+      status: "ready",
+      health: {
+        registration: {
+          serverAddress: "0x2222222222222222222222222222222222222222",
+          publicKey: "0x04public",
+          serverUrl: "https://synthetic.example",
+          serverId: "synthetic",
+          registered: true,
+        },
+      },
+    });
+    expect(info.ownerAddress).toBeNull();
+    expect(info.registration).toEqual({ registered: true, candidate: null });
+  });
+
   it("builds server registration typed data from a candidate", () => {
     const request = createPersonalServerRegistrationRequest({
       gatewayConfig,
@@ -390,6 +408,33 @@ describe("Personal Server client helpers", () => {
         cause: stopped,
       });
     }
+  });
+
+  it("preserves an explicit abort while reading a response body", async () => {
+    const controller = new AbortController();
+    const failure = new DOMException("The operation was aborted", "AbortError");
+    let beginRead!: () => void;
+    const reading = new Promise<void>((resolve) => {
+      beginRead = resolve;
+    });
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        start(stream) {
+          stream.enqueue(new TextEncoder().encode("{"));
+          controller.signal.addEventListener(
+            "abort",
+            () => stream.error(controller.signal.reason),
+            { once: true },
+          );
+          beginRead();
+        },
+      }),
+    );
+    const result = parsePersonalServerJsonResponse(response, "data read");
+    await reading;
+    controller.abort(failure);
+
+    await expect(result).rejects.toBe(failure);
   });
 
   it("does not call a body that finished but is not JSON an interrupted read", async () => {

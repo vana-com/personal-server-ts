@@ -1,7 +1,13 @@
-import { forgetUploadedBlobs } from "./blobs.js";
-import type { LocalSyncDeps } from "./deps.js";
+import { logSuperseded } from "./log-superseded.js";
+import {
+  invalidateLogHints,
+  type ConnectionEvidence,
+  type ValidatedOutcome,
+} from "./log-observation.js";
+import { forgetUploadedBlobs } from "./uploaded-blobs.js";
+import type { LocalReadDeps } from "./deps.js";
 import { fenceApply } from "./delete-epoch.js";
-import type { SqlStatement } from "./driver.js";
+import { submitBatch, type SqlStatement } from "./driver.js";
 import { endParticipation } from "./lifetime.js";
 import { scratchDeletes } from "./log-scratch.js";
 import { withOrigin } from "./merge.js";
@@ -122,43 +128,59 @@ export function onConnectionPurged(
  * pending runs end `superseded` (`connection_deleted`, the fate
  * `publicationStatus` reports for a deleted connection), so a later publish
  * owes the deleted connection nothing and never republishes its data.
+ *
+ * Never an older delete: a tombstone below the connection's control version
+ * ended a lifetime this device has already left (it reconnected at a higher
+ * version). The verdict is stale, so nothing is purged or settled and the
+ * caller is told (`stale`). Same rule as `applyConnection` for a control read.
  */
 export async function adoptDelete(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   deleted: PurgedTombstone,
-): Promise<void> {
-  const [row] = await deps.db.query<{ control_state: string }>(
-    "SELECT control_state FROM connections WHERE connection_id = ?",
+  evidence: ConnectionEvidence,
+): Promise<ValidatedOutcome<{ result: "adopted" | "stale" }>> {
+  const [row] = await deps.db.query<{
+    control_state: string;
+    control_version: number;
+  }>(
+    "SELECT control_state, control_version FROM connections WHERE connection_id = ?",
     [connectionId],
   );
+  if (row && deleted.controlVersion < row.control_version)
+    return evidence.settleWithoutRead("newer-local-control", {
+      result: "stale",
+    });
   if (row?.control_state !== "deleted")
-    await purgeConnection(deps, connectionId, deleted);
+    await purgeConnection(deps, connectionId, deleted, evidence);
   // Changes nothing once the work is settled. The watermark passes the moot
   // changes here too: a delete recorded before the pass was part of the purge
   // is adopted without a purge, and would owe them on every publish.
   await deps.queue.run(connectionId, "purge", () =>
-    deps.db.batch([
-      passWatermark(connectionId),
-      {
-        sql: `UPDATE run_streams
+    submitBatch(
+      deps.db,
+      [
+        passWatermark(connectionId),
+        {
+          sql: `UPDATE run_streams
    SET publication_state = 'superseded', publication_reason = 'connection_deleted',
        publish_blocked_reason = NULL
    WHERE publication_state = 'pending'
      AND run_id IN (SELECT run_id FROM runs
        WHERE connection_id = ? AND state = 'ended')`,
-        params: [connectionId],
-      },
-    ]),
+          params: [connectionId],
+        },
+      ],
+      evidence.batchCheck(),
+    ),
   );
+  return evidence.settle({ result: "adopted" });
 }
 
 /**
  * F.5 step 1: the local purge of one connection, in the connection queue
- * (kind "purge"), in ONE batch with origin `purge`: delete the connection's
- * `records`, `run_rows`, `blob_refs`, `stream_partial` rows and
- * unreferenced `blobs`;
- * set `control_state='deleted'`; set `last_delete_version`; clear
+ * (kind "purge"). One batch with origin `purge` deletes the connection's
+ * `records`, `run_rows`, `blob_refs`, and `stream_partial` rows and sets `control_state='deleted'`; set `last_delete_version`; clear
  * `connections.checkpoint`. DELETES USER DATA. Spec: F.5, C.0 step 1.
  *
  * Runs through the connection queue with kind "purge", so it serialises
@@ -173,11 +195,19 @@ export async function adoptDelete(
  * rows are left alone: the purge removes staged rows, not run history.
  */
 export async function purgeConnection(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   deleted: PurgedTombstone,
+  evidence?: ConnectionEvidence,
+  install: readonly SqlStatement[] = [],
 ): Promise<void> {
+  const deleteOrphanBlobs = {
+    sql: `DELETE FROM blobs
+      WHERE NOT EXISTS (SELECT 1 FROM blob_refs r WHERE r.blob_id = blobs.blob_id)`,
+  };
   await deps.queue.run(connectionId, "purge", async () => {
+    // First, so that no crash leaves deleted data in the copy.
+    await deps.dropUpgradeBackup?.();
     const [connection] = deps.deleteEpochs
       ? await deps.db.query<{ connector: string }>(
           "SELECT connector FROM connections WHERE connection_id=?",
@@ -192,8 +222,10 @@ export async function purgeConnection(
             deps.deleteEpochs.get(connection.connector) ?? 0,
           )
         : deps;
-    const { changes } = await writer.db.batch(
+    const { changes } = await submitBatch(
+      writer.db,
       withOrigin("purge", [
+        ...install,
         {
           sql: "DELETE FROM records WHERE connection_id = ?",
           params: [connectionId],
@@ -207,10 +239,7 @@ export async function purgeConnection(
           sql: "DELETE FROM blob_refs WHERE connection_id = ?",
           params: [connectionId],
         },
-        {
-          sql: `DELETE FROM blobs
-   WHERE NOT EXISTS (SELECT 1 FROM blob_refs r WHERE r.blob_id = blobs.blob_id)`,
-        },
+        ...(evidence ? [] : [deleteOrphanBlobs]),
         {
           sql: `UPDATE stream_state SET last_delete_version = ?
    WHERE connection_id = ?`,
@@ -227,7 +256,7 @@ export async function purgeConnection(
         passWatermark(connectionId),
         // The fold and spool scratch holds the lifetime's bodies and keys: a
         // crash may have left it, and a purge must leave none of them.
-        ...scratchDeletes(connectionId),
+        ...(evidence ? [] : scratchDeletes(connectionId)),
         // The log position and tombstones belong to the lifetime that ended.
         {
           sql: "DELETE FROM log_state WHERE connection_id = ?",
@@ -251,6 +280,11 @@ export async function purgeConnection(
           sql: "DELETE FROM stream_partial WHERE connection_id = ?",
           params: [connectionId],
         },
+        // So do the heads this device committed for itself.
+        {
+          sql: "DELETE FROM local_heads WHERE connection_id = ?",
+          params: [connectionId],
+        },
         // A later lifetime is a connection this device has not joined.
         endParticipation(connectionId),
         // The tombstone that ended the lifetime is the delete's identity,
@@ -262,19 +296,41 @@ export async function purgeConnection(
           ? [keepTombstone(connectionId, deleted.controlVersion)]
           : []),
       ]),
+      evidence?.batchCheck(),
     );
     // Rotate only after the purge batch commits, before releasing its slot.
+    invalidateLogHints(deps, connectionId);
+    evidence?.continueInLifetime();
+    // Confirmation removes refs. Reap unreferenced payloads and scratch
+    // afterward, so provisional undo never has to copy attachment bytes.
+    let blobsRemoved = changes[install.length + 4];
+    if (evidence) {
+      blobsRemoved = 0;
+      try {
+        const cleanup = await writer.db.batch([
+          deleteOrphanBlobs,
+          ...scratchDeletes(connectionId),
+        ]);
+        blobsRemoved = cleanup.changes[0];
+      } catch (error) {
+        deps.logger.warn(
+          { connectionId, error: String(error) },
+          "remote purge cleanup failed",
+        );
+      }
+    }
     lifetimes.get(deps.db)?.delete(connectionId);
+    await logSuperseded(deps, connectionId);
     // The lifetime is over: nothing uploaded for it is known to be there.
     forgetUploadedBlobs(deps.db);
     deps.logger.info(
       {
         connectionId,
         controlVersion: deleted.controlVersion,
-        recordsRemoved: changes[1],
-        runRowsRemoved: changes[2],
-        blobRefsRemoved: changes[3],
-        blobsRemoved: changes[4],
+        recordsRemoved: changes[install.length + 1],
+        runRowsRemoved: changes[install.length + 2],
+        blobRefsRemoved: changes[install.length + 3],
+        blobsRemoved,
       },
       "purge connection",
     );

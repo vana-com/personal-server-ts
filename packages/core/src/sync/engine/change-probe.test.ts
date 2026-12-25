@@ -146,6 +146,14 @@ describe("createRegistryChangeProbe", () => {
     expect(probe.intervalMs).toBe(9_000);
   });
 
+  it("caps finite periods at the largest timer delay", () => {
+    const probe = createRegistryChangeProbe(
+      registry(async () => "m"),
+      { intervalMs: Number.MAX_SAFE_INTEGER },
+    )!;
+    expect(probe.intervalMs).toBe(2_147_483_647);
+  });
+
   it.each([NaN, Infinity, -Infinity])(
     "takes the default period when the host gives %s",
     (intervalMs) => {

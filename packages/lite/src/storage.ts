@@ -29,6 +29,7 @@ import {
 import {
   IngestPersistedError,
   VersionSupersededError,
+  VersionSlotTakenError,
 } from "@opendatalabs/personal-server-ts-core/contracts";
 import type { PsLiteStorageAdapter } from "./runtime.js";
 import { createStorageReadMethods, sortEntries } from "./storage-utils.js";
@@ -962,7 +963,7 @@ export async function createPersistentPsLiteStorage(
       });
     },
 
-    writeEnvelopeAndIndex(envelope, entry): Promise<IndexEntry> {
+    writeEnvelopeAndIndex(envelope, entry, options): Promise<IndexEntry> {
       const path = envelopePath(envelope.scope, envelope.collectedAt);
       // Sealed as one step, blob and row: a refusal comes before the blob is
       // written, so a refused write leaves neither. Under the seal, the blob
@@ -970,6 +971,12 @@ export async function createPersistentPsLiteStorage(
       // replacement of this path runs between them.
       return legacyWriteSeal.commit((blobAndRowHold) =>
         withPathLock(path, async () => {
+          if (
+            options?.requireUnusedSlot &&
+            entriesForScope(envelope.scope).some((row) => row.path === path)
+          ) {
+            throw new VersionSlotTakenError();
+          }
           const size = await storeEnvelopeBlob(blobAndRowHold, path, envelope);
           try {
             return await installEntry(blobAndRowHold, {

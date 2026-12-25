@@ -4,9 +4,10 @@ on:
   push:
     branches: [main, develop]
   pull_request:
-    # feat/stream-sync collects stacked PRs before it merges to main; without
-    # this, those PRs merged with no test run.
-    branches: [main, develop, feat/stream-sync]
+    # feat/stream-sync and integration/pdpp-conformance-fixes collect stacked
+    # PRs before they merge to main; without this, those PRs merged with no test run.
+    branches:
+      [main, develop, feat/stream-sync, integration/pdpp-conformance-fixes]
 
 jobs:
   lint:
@@ -73,6 +74,17 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Check out pinned upstream source manifests
+        uses: actions/checkout@v7
+        with:
+          repository: PDP-Connect/data-connectors
+          ref: 4e5c3b82f011a1d72257d8d9459e2505fd50a618
+          path: .source-stream-manifests
+          sparse-checkout: /connectors/*/manifest.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - run: node scripts/generate-source-streams.mjs .source-stream-manifests HEAD --check
+      - run: rm -rf .source-stream-manifests
       - run: npm run build
       - run: node --test scripts/check-dist-imports.test.mjs
       - run: npm run check:dist
@@ -90,3 +102,41 @@ jobs:
           MEMORY: ${{ needs.test-memory.result }}
           BUILD: ${{ needs.test-build.result }}
         run: test "$SHARDS" = success && test "$MEMORY" = success && test "$BUILD" = success
+
+  test-windows:
+    name: Test (Windows, Node 22)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build packages
+        env:
+          npm_config_script_shell: C:\Program Files\Git\bin\bash.exe
+        run: npm run build
+      - name: Run Windows boot, storage, and durability tests
+        run: npx vitest run packages/server/src/bootstrap-windows-native.test.ts packages/server/src/bootstrap-win32.test.ts packages/server/src/storage/index-manager.test.ts packages/server/src/pdpp-legacy-cas-journey.test.ts packages/server/src/stream-sync/fs-files.win32.test.ts
+
+  dynamodb:
+    name: DynamoDB Local
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - name: Start ephemeral DynamoDB Local
+        run: |
+          docker run -d --rm -p 127.0.0.1:8000:8000 amazon/dynamodb-local:2.6.0 -jar DynamoDBLocal.jar -inMemory -sharedDb
+          curl --retry 15 --retry-all-errors --retry-delay 1 -sS -o /dev/null http://127.0.0.1:8000/
+      - run: npm ci
+      - run: npm run build -w packages/front-door
+      - name: Run the shared contracts, alternating requests and 1,000-round races
+        env:
+          DYNAMODB_LOCAL_TEST: "1"
+        run: npx vitest run packages/front-door/src/state/dynamo-local.test.ts --maxWorkers=1

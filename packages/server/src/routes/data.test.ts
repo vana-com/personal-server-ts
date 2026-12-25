@@ -1854,6 +1854,45 @@ describe("GET /v1/data/:scope", () => {
     expect(readFulfillmentReporter.report).not.toHaveBeenCalled();
   });
 
+  it("returns an RFC 5987 filename that preserves Unicode and percent signs on raw reads", async () => {
+    const filenames = [
+      "budget € report.pdf",
+      "budget%20report.pdf",
+      "budget%2Freport.pdf",
+      "budget%25report.pdf",
+      "budget%2520report.pdf",
+    ];
+    const scopes = filenames.map((_, index) => `manual.document.${index}`);
+    const gateway = createMockGateway({
+      getGrant: vi.fn().mockResolvedValue(makeGrant({ scopes })),
+    });
+    const app = createApp({ gateway });
+
+    for (const [index, filename] of filenames.entries()) {
+      await ingestData(
+        scopes[index]!,
+        {
+          $binary: true,
+          content: "JVBERg==",
+          contentHash: "0x00",
+          encoding: "base64",
+          filename,
+          mimeType: "application/pdf",
+          sizeBytes: 4,
+        },
+        app,
+      );
+      const response = await getWithAuth(app, scopes[index]!, {
+        query: "?content=raw",
+      });
+      expect(response.status).toBe(200);
+      const disposition = response.headers.get("content-disposition")!;
+      const extended = disposition.match(/filename\*=UTF-8''([^;]+)/)?.[1];
+      expect(extended).toBeDefined();
+      expect(decodeURIComponent(extended!)).toBe(filename);
+    }
+  });
+
   it("does not report read fulfillment for raw reads of non-binary scopes", async () => {
     const readFulfillmentReporter = {
       report: vi.fn().mockResolvedValue(undefined),
@@ -3463,6 +3502,50 @@ describe("X402 payment on GET /v1/data/:scope", () => {
       error: { errorCode: "GRANT_REVOKED" },
     });
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("sends no payment when storage is turned off while the payment is checked", async () => {
+    let off = false;
+    let lookups = 0;
+    const app = createX402App({
+      cloudStorageOff: () => off,
+      gateway: createMockGateway({
+        // The second lookup is the payment step's own, after its first check.
+        getGrant: vi.fn(async () => {
+          if (++lookups === 2) off = true;
+          return paidGrant();
+        }),
+      }),
+    });
+    await ingest(app, "instagram.profile", { username: "test" });
+    const gatewayFetch = vi.fn();
+    vi.stubGlobal("fetch", gatewayFetch);
+
+    const res = await getWithPayment(
+      app,
+      "instagram.profile",
+      await signedXPayment(),
+    );
+    expect(lookups).toBe(2);
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({
+      error: { errorCode: "CLOUD_STORAGE_OFF" },
+    });
+    expect(gatewayFetch).not.toHaveBeenCalled();
+  });
+
+  it("starts no recompute for a paid read refused because storage is off", async () => {
+    let off = false;
+    const onDataRead = vi.fn();
+    const app = createX402App({ cloudStorageOff: () => off, onDataRead });
+    await ingest(app, "instagram.profile", { username: "test" });
+    const read = () => getNoPayment(app, "instagram.profile");
+
+    expect((await read()).status).toBe(402);
+    expect(onDataRead).toHaveBeenCalledOnce();
+    off = true;
+    expect((await read()).status).toBe(403);
+    expect(onDataRead).toHaveBeenCalledOnce();
   });
 
   it("answers 410 for a deleted scope before issuing any payment challenge", async () => {

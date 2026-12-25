@@ -4,15 +4,20 @@
  * Builder IDs and wallet addresses are distinct: creation requires a trusted
  * builder lookup, and verification compares each identity with its counterpart.
  * Deployment fields bind the record to the PS configuration; they are not
- * authenticated fields of the gateway response. Revocation is checked live.
+ * authenticated fields of the gateway response. Eligibility is checked live.
  */
 
 import {
+  GrantExpiredError,
   GrantOwnerMismatchError,
   GrantRevokedError,
   InvalidSignatureError,
   ScopeMismatchError,
 } from "../errors/catalog.js";
+import {
+  assertGatewayGrantShape,
+  gatewayGrantLiveness,
+} from "./gateway-grant.js";
 
 import type {
   Builder,
@@ -87,9 +92,35 @@ export interface PdppGrantBinding {
   boundAt: string;
 }
 
+/** Copy the binding and its permission so the same immutable values are indexed and read. */
+export function copyPdppGrantBinding(
+  binding: PdppGrantBinding,
+): PdppGrantBinding {
+  return Object.freeze({
+    ...binding,
+    permission: Object.freeze({ ...binding.permission }),
+  });
+}
+
 /** Gateway versions are positive decimal uint256 strings without leading zeros. */
 const POSITIVE_DECIMAL_UINT256 = /^(0|[1-9][0-9]*)$/;
 const UINT256_MAX = 2n ** 256n - 1n;
+function assertLiveBindingGrant(grant: GatewayGrantResponse, now: Date): void {
+  const grantId = grant.id;
+  const result = gatewayGrantLiveness(grant, now.getTime(), {
+    requireSettlement: true,
+  });
+  if (result.status === "live") return;
+  if (result.status === "revoked") throw new GrantRevokedError({ grantId });
+  if (result.status === "expired") throw new GrantExpiredError({ grantId });
+  throw new InvalidSignatureError({
+    reason:
+      result.status === "invalid-expiry"
+        ? "Grant expiry is invalid"
+        : "Chain grant status does not authorize access",
+    grantId,
+  });
+}
 
 export function isValidGrantVersion(value: unknown): value is string {
   if (typeof value !== "string") return false;
@@ -161,7 +192,7 @@ export interface CreateBindingInput {
  *    (the caller resolved the wrong builder),
  *  - a chain grant whose `granteeId` is not the resolved builder's id
  *    (binding a grant issued to a *different* app),
- *  - a chain grant that is already revoked (never record a dead grant as live),
+ *  - a chain grant that is revoked, expired, or has a non-authorizing status,
  *  - a chain grant whose id does not match the permission being bound,
  *  - a chain grant whose `grantVersion` is missing or not a valid positive
  *    decimal uint256 string (a new binding must pin a real version; `null`
@@ -179,6 +210,7 @@ export function createPdppGrantBinding(
     permission,
   } = input;
 
+  assertGatewayGrantShape(chainGrant);
   if (chainGrant.id !== permission.permissionId) {
     throw new InvalidSignatureError({
       reason: "Chain grant id does not match the permission being bound",
@@ -218,9 +250,8 @@ export function createPdppGrantBinding(
     });
   }
 
-  if (chainGrant.revokedAt !== null && chainGrant.revokedAt !== undefined) {
-    throw new GrantRevokedError({ grantId: chainGrant.id });
-  }
+  const now = input.now ?? new Date();
+  assertLiveBindingGrant(chainGrant, now);
 
   if (!isValidGrantVersion(chainGrant.grantVersion)) {
     throw new InvalidSignatureError({
@@ -230,7 +261,7 @@ export function createPdppGrantBinding(
     });
   }
 
-  return Object.freeze({
+  return copyPdppGrantBinding({
     pdppGrantId: input.pdppGrantId,
     permission,
     ownerAddress: serverOwner,
@@ -238,7 +269,7 @@ export function createPdppGrantBinding(
     pdppClientId: input.pdppClientId,
     granteeId: chainGrant.granteeId,
     grantVersion: chainGrant.grantVersion,
-    boundAt: (input.now ?? new Date()).toISOString(),
+    boundAt: now.toISOString(),
   });
 }
 
@@ -252,12 +283,12 @@ export interface VerifyBindingInput {
   /** The address that signed this request (the app's grantee wallet). */
   requestSigner: `0x${string}`;
   /**
-   * The chain grant as read *now*. Revocation is read live from here; it is
-   * never taken from the binding record.
+   * The chain grant as read now. Its eligibility is evaluated on each read.
    */
   chainGrant: GatewayGrantResponse | null;
   /** The deployment the PS is configured against, at read time. */
   deployment: { chainId: number; contractAddress: `0x${string}` };
+  now?: Date;
 }
 
 /**
@@ -278,7 +309,8 @@ export interface VerifyBindingInput {
  *    still agree with the `granteeId` retained on the binding — these two
  *    checks are deliberately against different fields, because a wallet and
  *    a builder id are different values,
- *  - **revocation**: the live chain grant must exist and be unrevoked.
+ *  - **eligibility**: the live chain grant must exist, authorize access, and
+ *    be neither revoked nor expired.
  *
  * No chain I/O happens in this function — the caller supplies the already-read
  * `chainGrant`. That keeps this usable on the hot read path without adding a
@@ -344,6 +376,7 @@ export function verifyPdppGrantBinding(input: VerifyBindingInput): void {
     });
   }
 
+  assertGatewayGrantShape(chainGrant);
   if (chainGrant.id !== binding.permission.permissionId) {
     throw new ScopeMismatchError({
       requestedScope: "pdpp:binding",
@@ -353,9 +386,7 @@ export function verifyPdppGrantBinding(input: VerifyBindingInput): void {
     });
   }
 
-  if (chainGrant.revokedAt !== null && chainGrant.revokedAt !== undefined) {
-    throw new GrantRevokedError({ grantId: chainGrant.id });
-  }
+  assertLiveBindingGrant(chainGrant, input.now ?? new Date());
 
   if (
     !grantVersionStillAuthorizes(binding.grantVersion, chainGrant.grantVersion)

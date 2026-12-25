@@ -295,7 +295,8 @@ describe("an in-memory retry marker is cleared when the durable fact it mirrors 
     const registry = registryDown(a);
     await a.sync.deleter.requestConnectionDelete(CONNECTOR);
     await until(async () => (await intents(a)).length === 1);
-    await settle();
+    // The intent can be visible before the loop arms its retry timer.
+    await until(() => vi.getTimerCount() === 1);
     // Another process finished the delete: the next scan will find no row.
     await a.db.batch([{ sql: "DELETE FROM delete_intents" }]);
 
@@ -312,15 +313,19 @@ describe("an in-memory retry marker is cleared when the durable fact it mirrors 
       }
       return rows;
     }) as typeof a.db.query;
-    await vi.advanceTimersByTimeAsync(RETRY.max);
-    await until(() => scanned);
+    try {
+      await vi.advanceTimersByTimeAsync(RETRY.max);
+      await until(() => scanned);
 
-    // A new delete for the connector fails to land before the scan's rows are
-    // applied: its intent is durable, and it is owed a retry.
-    await a.sync.deleter.requestConnectionDelete(CONNECTOR);
-    await until(async () => (await intents(a)).length === 1);
-    await settle();
-    release();
+      // A new delete for the connector fails to land before the scan's rows are
+      // applied: its intent is durable, and it is owed a retry.
+      expect(
+        await a.sync.deleter.requestConnectionDelete(CONNECTOR),
+      ).toMatchObject({ fenced: false });
+      await until(async () => (await intents(a)).length === 1);
+    } finally {
+      release();
+    }
     // The loop looks again after the scan and arms the timer for the intent.
     await until(() => vi.getTimerCount() === 1);
     await settle();

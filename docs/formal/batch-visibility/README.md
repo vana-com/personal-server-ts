@@ -24,9 +24,11 @@ Rejected compatibility marks updateRequired; earlier admitted rows stay.
 A later run can raise the version floor at accepted End, then Publish a new
 connector head while the older run remains collecting.
 
-End(success,proof) separates complete accepted success from failed/refused end.
-Acceptance requires current fence/compatibility, no updateRequired and no
-newer committed run. It gates explicit deletes and checkpoint advancement.
+End(finish,proof) distinguishes a covered stream, a held stream and a failed
+end. Acceptance requires current fence and compatibility checks, no updateRequired,
+and no newer committed run. A held stream with staged upserts can end with
+those upserts if its keys still match the head. Only a covered stream can
+apply explicit deletes, advance its checkpoint, or carry proof for omission.
 PROPOSED does not unwrite previously admitted upserts on failed/refused end.
 TODAY stages until accepted End. Publish rechecks admission/order and can
 refuse an accepted end; TODAY then drops rows with that run's content stamp.
@@ -55,6 +57,8 @@ no new post-purge run in this bounded experiment.
 
 - AcceptedEndOnly: explicit/omission side effects and checkpoint have accepted
   end evidence; acceptance history remains even if later publication refuses.
+- UnfinishedUpsertsOnly: a held end merges eligible upserts and leaves deletes,
+  omission authority and checkpoints alone.
 - NoPurgedRows: no visible row from the pre-purge lifetime/delete snapshot.
 - CompatibleAdmission: no proposed upsert admitted against incompatible head/floor.
 - NoOlderResurrection: independent high-stamp history checks newer writes and
@@ -108,6 +112,25 @@ Run every R4 config separately and record parser status, actual invariant,
 trace and state counts. A syntax/type/runtime error is not a mutant success.
 Increase bounds only after this small set is validated.
 
+### Raw natural end evidence
+
+R4 now models the raw end evidence before applying the stream finish verdict.
+An absent `finished` uses the old verdict; a present list covers this stream
+only if it lists the stream and no skip, gap, preflight exclusion, invalid
+detail report, or failed stream blocks it. The list does not supply proof for
+omission replacement. An explicitly empty list is present but lists nothing.
+A covered stream may apply explicit deletes, and a failed DONE cannot save a
+cursor.
+
+Host TLC on 2026-12-09 (merged with `NoCursorPastDroppedDelete`): all four
+configs hold (R4-PROPOSED-checkpoint_window 126,836 distinct states,
+R4-PROPOSED-full_inventory 221,857, R4-TODAY-checkpoint_window 115,504,
+R4-TODAY-full_inventory 207,891), and every mutant m7-m13 still violates its
+invariant. Limit: `legacyCovered`, `blocked` and `finished` are free inputs to
+`EndFromRawEvidence`, not derived from model state, so these configs check the
+consequences of a covered verdict, not the covered rule itself. The rule is
+proved by the unit tests in `run-finish-plan.test.ts`.
+
 ### R4 host TLC results (2026-11-15)
 
 SANY: `BatchVisibilityR4.tla` parses (exit 0, no errors). Each config ran alone
@@ -136,6 +159,70 @@ No expected/actual mismatch. The "at failure" counts are the states TLC had
 reached when it stopped on the violation, not full state-space sizes.
 Not checked: the new-connector "next batch is rejected" witness is a prediction
 about the trace; the config's invariants passed, but this run did not verify it.
+
+### Held-stream check
+
+This extends the single-stream `End` action to model the upsert and deletion
+decisions in `localdb/run-end.ts`. TLC 2.19 completed all four standard R4
+configs at depth 9 with two runs, two keys and up to three batches per run.
+The complete search found 170,944 distinct states for TODAY full inventory,
+87,659 for TODAY checkpoint window, 183,146 for PROPOSED full inventory, and
+97,227 for PROPOSED checkpoint window. Making an accepted held end count as
+covered caused `UnfinishedUpsertsOnly` to fail when the held end advanced the
+checkpoint. The model does not cover sibling streams or singleton snapshots.
+The SQLite and two-device publication regressions cover those boundaries.
+
+### Complete-head check (2026-12-08)
+
+`End` now takes the connector's DONE (`done` is `completed` or `failed`) as an
+input, and the model keeps the runs that made the head complete in their own
+set, `complete`, apart from `full` (replace by omission). This follows
+`localdb/run-end.ts`: a covered stream of a completed run gets `full`, which
+makes the head complete, even when the run is partial; only a complete head
+takes the run's cursor (`checkpointDecision`); a failed DONE still applies the
+covered stream's upserts and explicit deletes but completes nothing; replace
+also needs whole-stream proof. A purge clears `checkpoint` and `complete`
+together, as the fence path does (`complete = 0`, checkpoint cleared). The new
+invariant is `CursorOnCompleteHead`: a saved cursor implies a complete head.
+Mutant 12 lets a covered failed-DONE end advance the checkpoint.
+
+Each config ran alone: TLC 2.19, 4 workers, nice 19, own metadir removed
+after the run.
+
+| Config                        | Predicted                  | Actual                     | Distinct states  | Depth |
+| ----------------------------- | -------------------------- | -------------------------- | ---------------- | ----- |
+| R4-TODAY-full_inventory       | PASS                       | PASS                       | 187,979          | 9     |
+| R4-TODAY-checkpoint_window    | PASS                       | PASS                       | 100,532          | 9     |
+| R4-PROPOSED-full_inventory    | PASS                       | PASS                       | 200,143          | 9     |
+| R4-PROPOSED-checkpoint_window | PASS                       | PASS                       | 110,294          | 9     |
+| R4-new-connector              | PASS                       | PASS                       | 122,720          | 9     |
+| R4-m12                        | FAIL CursorOnCompleteHead  | FAIL CursorOnCompleteHead  | 44 at failure    | 4     |
+| R4-pk-known-gap               | FAIL CurrentPrimaryKeyOnly | FAIL CurrentPrimaryKeyOnly | 244 at failure   | 5     |
+| R4-m7                         | FAIL NoPurgedRows          | FAIL NoPurgedRows          | 503 at failure   | 5     |
+| R4-m8                         | FAIL CompatibleAdmission   | FAIL CompatibleAdmission   | 234 at failure   | 5     |
+| R4-m9-full_inventory          | FAIL NoOlderResurrection   | FAIL NoOlderResurrection   | 1,622 at failure | 6     |
+| R4-m9-checkpoint_window       | FAIL NoOlderResurrection   | FAIL NoOlderResurrection   | 1,809 at failure | 6     |
+| R4-m10-full_inventory         | FAIL NoOlderResurrection   | FAIL NoOlderResurrection   | 1,418 at failure | 5     |
+| R4-m10-checkpoint_window      | FAIL NoOlderResurrection   | FAIL NoOlderResurrection   | 7,758 at failure | 8     |
+| R4-m11                        | FAIL SameRunLaterBatch     | FAIL SameRunLaterBatch     | 24 at failure    | 3     |
+
+The m12 trace is in `traces/R4-m12.txt`: one batch, then a covered end with a
+failed DONE saves the cursor on an incomplete head. Not modeled: sibling
+streams and their state dependencies (run end's held-dependency guard on
+`complete` is covered by `partial-run-complete.test.ts`), and the legacy
+retry path, whose `retryCanSave` saves a checkpoint without
+`checkpointDecision`.
+
+### Checkpoint after a dropped staged delete
+
+`NoCursorPastDroppedDelete` checks that no run whose explicit staged delete
+was dropped at `End` also saved its cursor. All four TODAY/PROPOSED inventory
+and checkpoint-window configurations check it. `R4-m13.cfg` isolates this
+invariant: it lets an accepted completed end save its cursor even when the
+end is held. An admitted delete on one key and upsert on another can then be
+followed by a held end that accepts the upsert, drops the delete, and saves
+the cursor. This mutant is expected to fail `NoCursorPastDroppedDelete`; the
+complete-head results above do not include this check.
 
 ### Source matrix and remaining other causes
 
@@ -170,6 +257,7 @@ Paths are relative to packages/core/src unless qualified otherwise.
   18-52 deletes run-stamped rows/head parts and marks refused. R4 models that
   unwrite boundary, NOT the following registry reimport. Consequently TODAY
   assertions are local-phase checks, not final remote-state equivalence.
+  The read of the log after the unwrite is modelled in ../refused-run.
 - localdb/merge.ts:114-124 pending explicit floors are publish-watermark bound;
   :138-160 distinguishes equal-body SEEN from content ownership; :267-311
   orders omission/explicit deletes; :314-337 unwrites content and clears SEEN.

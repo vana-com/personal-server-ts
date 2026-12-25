@@ -1,0 +1,30 @@
+name: Follow the conformance suite
+
+# Opens or updates one pull request when the PDPP conformance suite has moved on, and starts the measurement on it.
+on:
+  schedule:
+    - cron: "15 8 * * 2"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: follow-conformance-suite
+  cancel-in-progress: false
+
+jobs:
+  follow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: PDP-Connect/pdpp/.github/actions/follow-conformance-suite@7c20c4c773318debdd04939d951a2e47a603be7b
+        with:
+          pin-file: conformance/suite.env
+          pin-keys: PDPP_SUITE_COMMIT PDPP_SUITE_JOIN_COMMIT
+          also-in: conformance/v3/parameters.base.json
+          dispatch: conformance-full-run.yml
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

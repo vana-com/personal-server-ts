@@ -88,6 +88,13 @@ export function decideScopeDeletion({
 }): ScopeDeletionVerdict {
   const direct = receiptSchema.safeParse(body);
   const attached = attachedReceiptSchema.safeParse(body);
+  if (
+    direct.success &&
+    attached.success &&
+    JSON.stringify(direct.data) !==
+      JSON.stringify(attached.data.error.details.result)
+  )
+    return { kind: "unconfirmed" };
   const receipt = direct.success
     ? direct.data
     : attached.success

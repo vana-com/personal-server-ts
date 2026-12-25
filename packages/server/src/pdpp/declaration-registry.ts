@@ -138,6 +138,21 @@ export function openDeclarationRegistry(
     const parsed = parseDeclaration(document, claimed);
     if (!parsed.ok) return parsed;
 
+    // Core §5: a `provider_native` source id must be the identifier of a
+    // protected resource this server already accepted as such a source. This
+    // server holds connector sources only, so any provider_native claim is a
+    // mismatch, also one that names a connector it does serve.
+    if (parsed.snapshot.source_kind === "provider_native") {
+      return {
+        ok: false,
+        failure: {
+          code: "untrusted_source",
+          message:
+            "this server serves connector sources only, so it accepts no provider_native source",
+        },
+      };
+    }
+
     const connector = connectorNameFor(parsed.snapshot.source_id);
     if (admission === "submitted" && !supported.has(connector)) {
       // `untrusted_source` rather than `invalid_document`: the document may
@@ -171,6 +186,16 @@ export function openDeclarationRegistry(
               "different content was already accepted under this (source.id, declaration_version) key",
           },
         };
+      }
+      // An explicit submission of the current configured revision is an
+      // operator decision even when no declaration bytes change. Keep its
+      // precedence on restart without reactivating historical revisions.
+      if (admission === "submitted" && existing.is_current) {
+        db.prepare(
+          `UPDATE pdpp_current_declarations SET origin = 'submitted'
+           WHERE source_id = ? AND version = ? AND is_current = 1
+             AND origin = 'configured'`,
+        ).run(parsed.snapshot.source_id, parsed.snapshot.version);
       }
       // Configuration names the version that is current now, so a
       // configured downgrade re-points to the retained earlier revision.

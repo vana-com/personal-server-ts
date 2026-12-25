@@ -319,7 +319,15 @@ async function deactivate(): Promise<UiResult> {
 }
 
 async function runStorageSmoke(requestFn: DebugRequest): Promise<UiResult> {
-  const schema = await gatewaySchemaSmoke(SAMPLE_SCOPE);
+  const schema = await gatewaySchemaSmoke(SAMPLE_SCOPE).catch(
+    (error: unknown) => uiResult(uiError(error).data, 500),
+  );
+  // The sample scope can be absent, but the gateway must answer the lookup.
+  const schemaOutcome = schema.ok
+    ? "found"
+    : schema.status === 404
+      ? "expected-absence"
+      : "unavailable";
   const payload = sampleRecordData("ps-lite-storage-smoke");
   const write = await requestFn(`/v1/data/${SAMPLE_SCOPE}`, {
     method: "POST",
@@ -334,10 +342,22 @@ async function runStorageSmoke(requestFn: DebugRequest): Promise<UiResult> {
     `/v1/data/${SAMPLE_SCOPE}?grantId=${SAMPLE_GRANT_ID}`,
     { auth: "builder" },
   );
+  const ok =
+    schemaOutcome !== "unavailable" &&
+    write.ok &&
+    list.ok &&
+    versions.ok &&
+    read.ok;
   return {
-    status: write.ok && list.ok && versions.ok && read.ok ? 200 : 500,
-    ok: write.ok && list.ok && versions.ok && read.ok,
-    data: { schema, write, list, versions, read },
+    status: ok ? 200 : 500,
+    ok,
+    data: {
+      schema: { ...schema, outcome: schemaOutcome },
+      write,
+      list,
+      versions,
+      read,
+    },
   };
 }
 

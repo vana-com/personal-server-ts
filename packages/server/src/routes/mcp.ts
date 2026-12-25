@@ -1,3 +1,4 @@
+import type { ServerAccount } from "@opendatalabs/personal-server-ts-core/keys";
 import type { LocalHistory } from "@opendatalabs/personal-server-ts-core/localdb";
 /**
  * MCP routes — both the Claude-facing `/mcp/:token` Streamable HTTP endpoint
@@ -22,6 +23,7 @@ import { randomBytes } from "node:crypto";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import type { Logger } from "pino";
+import type { ScopeLoad } from "@opendatalabs/personal-server-ts-core/sync";
 import type {
   DataPortabilityGatewayConfig,
   GatewayClient,
@@ -65,6 +67,7 @@ import {
   McpConnectionStateError,
   McpIngress,
   MCP_SCOPE_REQUEST_OPEN_CONNECTION_PARAM,
+  isDynamicMcpClientId,
   isMcpConnectionId,
   resolveMcpScopeRequestApprovalUrl,
   McpOAuthAuthorizationError,
@@ -87,15 +90,21 @@ import {
   type McpOAuthAuthorizationStore,
   type McpOAuthClientRecord,
   type McpOAuthClientStore,
+  type McpOAuthTransactions,
+  type CreateMcpOAuthAuthorizationInput,
+  type RedeemMcpOAuthAuthorizationCodeInput,
+  type RefreshMcpOAuthTokenInput,
   type McpActivityRecorder,
+  type McpProfile,
   type McpScopeRequestApprovalUrlHook,
 } from "@opendatalabs/personal-server-ts-core/mcp";
-import type {
-  OwnedAccountStorageMode,
-  PersonalServerDataApiDeps,
-  PersonalServerApiAuthPort,
-  PersonalServerReadFulfillmentReporter,
-  StreamSyncReadPort,
+import {
+  type OwnedAccountStorageMode,
+  type PersonalServerDataApiDeps,
+  type PersonalServerApiAuthPort,
+  type PersonalServerReadFulfillmentReporter,
+  type StreamSyncReadPort,
+  type OnDemandStreamReads,
 } from "@opendatalabs/personal-server-ts-core/api";
 import { ProtocolError } from "@opendatalabs/personal-server-ts-core/errors";
 import { createServerApiAuth } from "../api-auth.js";
@@ -119,11 +128,19 @@ import type {
 } from "@opendatalabs/personal-server-ts-core/ports";
 import type { TokenStore } from "../token-store.js";
 import { withLegacyProjection } from "@opendatalabs/personal-server-ts-core/storage/legacy-projection";
+import {
+  buildDataApiDeps,
+  executeMcpRequest,
+  resolveOrigin,
+  type McpHostParts,
+} from "../mcp/execute.js";
 import { createNodeDataStorage } from "../storage/node-data-storage.js";
 import { unwiredLegacyWriteSeal } from "../storage/unwired-legacy-write-seal.js";
 import type { LegacyWriteSeal } from "@opendatalabs/personal-server-ts-core/storage/legacy-write-seal";
 
 export interface McpRouteDeps {
+  /** The routes offer every tool; `createHostedMcpExecutor` takes a profile. */
+  profile?: never;
   logger: Logger;
   /** The seal for the fallback storage built when no `dataStorage` is given. */
   legacyWriteSeal?: LegacyWriteSeal;
@@ -148,6 +165,8 @@ export interface McpRouteDeps {
    * The owner/OAuth connection path is always free regardless of this flag.
    */
   paymentEnabled?: boolean;
+  /** See `PersonalServerDataApiDeps.cloudStorageOff`. Paid sessions only. */
+  cloudStorageOff?: () => boolean;
   ownAppAccountUrl?: string;
   /**
    * Lifetime in seconds of grants this server signs itself for MCP
@@ -163,10 +182,17 @@ export interface McpRouteDeps {
   indexManager?: IndexManager;
   hierarchyOptions?: HierarchyManagerOptions;
   dataStorage?: DataStoragePort;
+  /** See `AppDeps.loadedStorage`. */
+  loadedStorage?: (loads: readonly ScopeLoad[]) => DataStoragePort;
   streamSyncRead?: StreamSyncReadPort;
   history?: LocalHistory;
   /** The account's storage mode; every MCP engine reads through this one. */
   accountStorageMode?: OwnedAccountStorageMode;
+  /**
+   * An always-on server: establish the mode as of now, from the Gateway. Never
+   * rejects. Asked again before an answer made from old files is released.
+   */
+  refreshAccountMode?: () => Promise<void>;
   runtimeAvailability?: RuntimeAvailabilityPort;
   /** Per-process connection store. Defaults to in-memory. */
   connectionStore?: McpConnectionStore;
@@ -186,6 +212,12 @@ export interface McpRouteDeps {
    * `/mcp/oauth/token`, and the owner approval endpoint.
    */
   oauthAuthorizationStore?: McpOAuthAuthorizationStore;
+  /**
+   * Sign-in state shared by several processes. When present, authorize and
+   * token use it instead of the connection and authorization stores, and the
+   * caller mounts its own owner routes.
+   */
+  oauthTransactions?: McpOAuthTransactions;
   /** DCR client metadata, read back at authorize to name the connection. */
   oauthClientStore?: McpOAuthClientStore;
   /** Activity recorder for live MCP call visibility. */
@@ -233,10 +265,6 @@ export interface McpRouteDeps {
   localApprovalPort?: number;
   /** Main (tunneled) port; a collision with `localApprovalPort` disables local MCP. */
   serverPort?: number;
-}
-
-function resolveOrigin(origin: string | (() => string)): string {
-  return typeof origin === "function" ? origin() : origin;
 }
 
 type ListenerDeps = Pick<
@@ -381,6 +409,39 @@ function resolveApprovalUrl(
   return typeof value === "function" ? value() : value;
 }
 
+function expiredMcpSignIn(c: Context): Response {
+  c.header("Cache-Control", "no-store");
+  c.header("Referrer-Policy", "no-referrer");
+  c.header(
+    "Content-Security-Policy",
+    "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+  );
+  return c.html(
+    `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign-in link expired · Vana MCP</title>
+  <style>
+    :root { color-scheme: light dark; font: 1rem/1.5 system-ui, sans-serif }
+    main { margin: 12vh auto; max-width: 34rem; padding: 0 1.25rem }
+    h1 { font-size: 1.5rem; line-height: 1.25 }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>This sign-in link has expired.</h1>
+    <p>In your app, remove and re-add the Vana MCP server. Then sign in again.</p>
+    <p>In Claude Code, open <code>/mcp</code> and re-authenticate, or use
+    <code>claude mcp remove</code> followed by <code>claude mcp add</code>.</p>
+  </main>
+</body>
+</html>`,
+    400,
+  );
+}
+
 function redirectWithOAuthError(
   redirectUri: string,
   error: string,
@@ -413,98 +474,51 @@ async function parseFormBody(request: Request): Promise<URLSearchParams> {
   return new URLSearchParams(text);
 }
 
-/**
- * A switched request must never accidentally answer from the old store.
- * Every operation fails loudly, including optional reads that callers might
- * otherwise treat as a missing entry or an empty listing.
- */
-function sealedMcpLegacyStorage(): DataStoragePort {
-  return new Proxy({} as DataStoragePort, {
-    get() {
-      return () => {
-        throw new ProtocolError(
-          503,
-          "STREAM_SYNC_LEGACY_STORAGE",
-          "Legacy storage is sealed for a switched account.",
-        );
-      };
-    },
-  });
-}
-
-function streamSyncMemoryWriteRefusal(): McpDataWriteClient {
+function streamSyncMemoryWriteRefusal(
+  message = "Memory writes are not available through stream sync.",
+): McpDataWriteClient {
   return {
     async updateScope() {
       throw new McpDataWriteError(
         409,
-        jsonError(
-          409,
-          "STREAM_SYNC_WRITE_UNAVAILABLE",
-          "Memory writes are not available through stream sync.",
-        ),
+        jsonError(409, "STREAM_SYNC_WRITE_UNAVAILABLE", message),
       );
     },
   };
 }
 
-function buildDataApiDeps(deps: McpRouteDeps): PersonalServerDataApiDeps {
-  // Pin the account's answer before constructing either path. A reader being
-  // wired is a runtime capability, not permission to use it.
-  const mode = deps.accountStorageMode?.read() ?? "unknown";
-  const switched = mode === "switched";
-  const dataStorage =
-    mode !== "unswitched"
-      ? sealedMcpLegacyStorage()
-      : (deps.dataStorage ??
-        (deps.indexManager && deps.hierarchyOptions
-          ? withLegacyProjection(
-              createNodeDataStorage({
-                indexManager: deps.indexManager,
-                hierarchyOptions: deps.hierarchyOptions,
-                legacyWriteSeal:
-                  deps.legacyWriteSeal ?? unwiredLegacyWriteSeal(),
-              }),
-            )
-          : undefined));
-  if (!dataStorage) {
-    throw new Error(
-      "mcpRoutes requires either `dataStorage` or `{ indexManager, hierarchyOptions }` to build the read path",
-    );
-  }
+/**
+ * The key and the grant checks one request reads with, in place of the
+ * connection's stored key and this server's own checks.
+ */
+export interface McpRequestAccess {
+  readonly granteeAccount: ServerAccount;
+  /** Finish request callbacks before the hosted answer is checked. */
+  beforeReleaseChecks?(): Promise<void>;
+  readonly auth: PersonalServerApiAuthPort;
+}
 
-  const auth: PersonalServerApiAuthPort = createServerApiAuth({
-    serverOrigin: deps.serverOrigin,
-    serverOwner: deps.serverOwner,
-    gateway: deps.gateway,
-    devToken: deps.devToken,
-    accessToken: deps.accessToken,
-    tokenStore: deps.tokenStore,
-    dataStorage: mode === "unswitched" ? dataStorage : undefined,
-    runtimeAvailability: deps.runtimeAvailability,
-  });
-
-  return {
-    storage: dataStorage,
-    streamSyncRead: switched ? deps.streamSyncRead : undefined,
-    history: switched ? deps.history : undefined,
-    accountStorageMode: {
-      owner: deps.accountStorageMode?.owner ?? deps.serverOwner ?? "",
-      read: () => mode,
-    },
-    auth,
-    accessLogWriter: deps.accessLogWriter,
-    readFulfillmentReporter: deps.readFulfillmentReporter,
-    runtimeAvailability: deps.runtimeAvailability,
-    logger: deps.logger,
-  };
+/** What one request is executed with, behind a route or without one. */
+export interface McpExecutionDeps extends Omit<McpRouteDeps, "profile"> {
+  /** The tools and instructions offered. Default: all. */
+  profile?: McpProfile;
+  readonly access?: McpRequestAccess;
+  /** The request is a search, which may read a file in many pages. */
+  readonly isSearch?: boolean;
 }
 
 /** Writes as the connection grantee, when the host wired MCP writes. */
 function buildWriteClient(
-  deps: McpRouteDeps,
-  granteeAccount: ReturnType<typeof loadMcpGranteeAccount>,
+  deps: McpExecutionDeps,
+  granteeAccount: ServerAccount,
   dataApiDeps: PersonalServerDataApiDeps,
+  loads?: readonly ScopeLoad[],
 ): McpDataWriteClient | undefined {
+  if (loads) {
+    return streamSyncMemoryWriteRefusal(
+      "Claude can't save memories through always-on yet.",
+    );
+  }
   if (dataApiDeps.accountStorageMode?.read() === "switched") {
     return streamSyncMemoryWriteRefusal();
   }
@@ -546,34 +560,55 @@ function buildWriteClient(
   });
 }
 
-/** Shared engine for ordinary MCP connections and authenticated TEE dispatch. */
+/** What this server adds to a request: its files, its checks, its writes. */
+export const MCP_SERVER_PARTS: McpHostParts = {
+  readClient: createMcpDataReadClient,
+  handle: (request, options) =>
+    handleMcpStreamableHttpRequest(request, options),
+  storage: (deps) =>
+    deps.indexManager && deps.hierarchyOptions
+      ? withLegacyProjection(
+          createNodeDataStorage({
+            indexManager: deps.indexManager,
+            hierarchyOptions: deps.hierarchyOptions,
+            legacyWriteSeal: deps.legacyWriteSeal ?? unwiredLegacyWriteSeal(),
+          }),
+        )
+      : undefined,
+  auth: (deps, dataStorage) =>
+    createServerApiAuth({
+      serverOrigin: deps.serverOrigin,
+      serverOwner: deps.serverOwner,
+      gateway: deps.gateway,
+      devToken: deps.devToken,
+      accessToken: deps.accessToken,
+      tokenStore: deps.tokenStore,
+      dataStorage,
+      runtimeAvailability: deps.runtimeAvailability,
+    }),
+  writeClient: buildWriteClient,
+};
+
+/** `executeMcpRequest` with everything this server has. */
 export function executeMcpConnectionRequest(
   request: Request,
   connection: McpConnectionRecord,
-  deps: McpRouteDeps,
+  deps: McpExecutionDeps,
+  loads?: readonly ScopeLoad[],
+  loadsFor?: (
+    granted: McpConnectionRecord,
+    reads: OnDemandStreamReads | undefined,
+    afresh: boolean,
+  ) => Promise<readonly ScopeLoad[]>,
 ): Promise<Response> {
-  const granteeAccount = loadMcpGranteeAccount({
-    address: connection.granteeAddress,
-    publicKey: connection.granteePublicKey,
-    encryptedPrivateKey: connection.encryptedGranteePrivateKey,
-  });
-  const dataApiDeps = buildDataApiDeps(deps);
-  return handleMcpStreamableHttpRequest(request, {
+  return executeMcpRequest(
+    request,
     connection,
-    readClient: createMcpDataReadClient({
-      serverOrigin: resolveOrigin(deps.serverOrigin),
-      granteeAccount,
-      dataApiDeps,
-    }),
-    writeClient: buildWriteClient(deps, granteeAccount, dataApiDeps),
-    activityRecorder: deps.activityRecorder,
-    verifyGrantsLive: () => liveMcpGrants(connection, deps.gateway),
-    // Denied tool calls are recorded by the wrapper, not the read path.
-    reporterDeps: {
-      readFulfillmentReporter: deps.readFulfillmentReporter,
-      logger: deps.logger,
-    },
-  });
+    deps,
+    MCP_SERVER_PARTS,
+    loads,
+    loadsFor,
+  );
 }
 
 /** Activity-log tool names for owner answers to a client's scope request. */
@@ -879,6 +914,7 @@ export type McpOAuthRouteDeps = Pick<
   | "connectionStore"
   | "oauthAuthorizationStore"
   | "oauthClientStore"
+  | "oauthTransactions"
   | "oauthApprovalUrl"
   | "serverOrigin"
   | "serverOwner"
@@ -891,7 +927,13 @@ export type McpOAuthRouteDeps = Pick<
   | "mcpGrantTtlSeconds"
   | "localApprovalPort"
   | "serverPort"
->;
+> & {
+  /** A hosted client must use a currently allowed redirect it registered. */
+  redirectPolicy?: {
+    registration(uris: string[]): boolean;
+    authorization(uri: string, registered: string[] | undefined): boolean;
+  };
+};
 
 export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
   const app = new Hono();
@@ -900,8 +942,37 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
     deps.connectionStore ?? createInMemoryMcpConnectionStore();
   const authorizationStore =
     deps.oauthAuthorizationStore ?? createInMemoryMcpOAuthAuthorizationStore();
+  const transactions = deps.oauthTransactions;
   const clientStore =
-    deps.oauthClientStore ?? createInMemoryMcpOAuthClientStore();
+    deps.oauthClientStore ??
+    transactions?.clients ??
+    createInMemoryMcpOAuthClientStore();
+  const createPending = (
+    input: CreateMcpOAuthAuthorizationInput,
+    publicOrigin: string,
+  ) =>
+    transactions
+      ? transactions.createPending(input)
+      : createMcpOAuthAuthorization(input, {
+          connectionStore,
+          authorizationStore,
+          publicOrigin,
+        });
+  const refresh = (input: RefreshMcpOAuthTokenInput) =>
+    transactions
+      ? transactions.refresh(input)
+      : refreshMcpOAuthToken(input, { connectionStore });
+  const redeem = (input: RedeemMcpOAuthAuthorizationCodeInput) =>
+    transactions
+      ? transactions.redeem(input)
+      : redeemMcpOAuthAuthorizationCode(input, {
+          authorizationStore,
+          connectionStore,
+        });
+  // With shared state an outage is not a bad request or a bad token. Telling
+  // the client `invalid_grant` would sign it out, so the caller answers 503.
+  const isOutage = (err: unknown) =>
+    transactions !== undefined && !(err instanceof McpOAuthAuthorizationError);
 
   const ownerAuth: PersonalServerApiAuthPort = createServerApiAuth({
     serverOrigin: deps.serverOrigin,
@@ -969,11 +1040,17 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
     try {
       body = (await c.req.json()) as typeof body;
     } catch {
+      if (deps.redirectPolicy)
+        return c.json({ error: "invalid_client_metadata" }, 400);
       body = {};
     }
+    const policy = deps.redirectPolicy;
+    const callbacks = Array.isArray(body?.redirect_uris)
+      ? body.redirect_uris
+      : [];
     if (
-      Array.isArray(body.redirect_uris) &&
-      !body.redirect_uris.every(isAllowedOAuthRedirectUri)
+      !callbacks.every(isAllowedOAuthRedirectUri) ||
+      (policy && !policy.registration(callbacks))
     ) {
       return c.json(
         {
@@ -988,6 +1065,7 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
     const clientUri = cleanClientUri(body.client_uri);
     const client: McpOAuthClientRecord = {
       clientId: `mcp-client-${crypto.randomUUID()}`,
+      ...(policy ? { redirectUris: callbacks } : {}),
       ...(clientName ? { clientName } : {}),
       ...(clientUri ? { clientUri } : {}),
       createdAt: new Date().toISOString(),
@@ -998,9 +1076,7 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
         client_id: client.clientId,
         ...(clientName ? { client_name: clientName } : {}),
         ...(clientUri ? { client_uri: clientUri } : {}),
-        redirect_uris: Array.isArray(body.redirect_uris)
-          ? body.redirect_uris
-          : [],
+        redirect_uris: callbacks,
         token_endpoint_auth_method: "none",
         grant_types: [...SUPPORTED_GRANT_TYPES],
         response_types: ["code"],
@@ -1031,6 +1107,23 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
     const state = url.searchParams.get("state");
     const scope = url.searchParams.get("scope") ?? "vana:read";
 
+    // Check the callback before sending even an OAuth error to it.
+    const client = clientId ? await clientStore.getById(clientId) : null;
+    // A missing dynamic registration must never fall back to the legacy HTTPS allowlist.
+    if (deps.redirectPolicy && !client && isDynamicMcpClientId(clientId))
+      return expiredMcpSignIn(c);
+    if (
+      deps.redirectPolicy &&
+      !deps.redirectPolicy.authorization(redirectUri, client?.redirectUris)
+    ) {
+      return c.json(
+        {
+          error: "invalid_request",
+          error_description: "Unregistered redirect URI",
+        },
+        400,
+      );
+    }
     if (responseType !== "code") {
       return redirectWithOAuthError(
         redirectUri,
@@ -1041,9 +1134,7 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
     }
 
     try {
-      // Unknown ids (registered elsewhere or before) get the default name.
-      const client = clientId ? await clientStore.getById(clientId) : null;
-      const created = await createMcpOAuthAuthorization(
+      const created = await createPending(
         {
           clientId,
           clientName: client?.clientName,
@@ -1055,11 +1146,7 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
           ...(state ? { state } : {}),
           ingress: requestIngress(c, deps),
         },
-        {
-          connectionStore,
-          authorizationStore,
-          publicOrigin: origin,
-        },
+        origin,
       );
       const approvalUrl = resolveApprovalUrl(deps);
       if (!approvalUrl) {
@@ -1078,6 +1165,7 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
       approve.searchParams.set("ps_origin", resolveOrigin(deps.serverOrigin));
       return c.redirect(approve.toString(), 302);
     } catch (err) {
+      if (isOutage(err)) throw err;
       const message = err instanceof Error ? err.message : String(err);
       return redirectWithOAuthError(
         redirectUri,
@@ -1116,19 +1204,16 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
     try {
       const token =
         grantType === REFRESH_TOKEN_GRANT
-          ? await refreshMcpOAuthToken(
-              { refreshToken: body.get("refresh_token") ?? "", clientId },
-              { connectionStore },
-            )
-          : await redeemMcpOAuthAuthorizationCode(
-              {
-                authorizationCode: body.get("code") ?? "",
-                codeVerifier: body.get("code_verifier") ?? "",
-                clientId,
-                redirectUri: body.get("redirect_uri") ?? "",
-              },
-              { authorizationStore, connectionStore },
-            );
+          ? await refresh({
+              refreshToken: body.get("refresh_token") ?? "",
+              clientId,
+            })
+          : await redeem({
+              authorizationCode: body.get("code") ?? "",
+              codeVerifier: body.get("code_verifier") ?? "",
+              clientId,
+              redirectUri: body.get("redirect_uri") ?? "",
+            });
       return c.json({
         access_token: token.accessToken,
         token_type: "Bearer",
@@ -1137,6 +1222,24 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
         ...(token.scope ? { scope: token.scope } : {}),
       });
     } catch (err) {
+      if (isOutage(err)) throw err;
+      // The SDK clears the cached registration on invalid_client. Legacy
+      // HTTPS clients have no registration and keep the original grant error.
+      const missingClient =
+        transactions &&
+        err instanceof McpOAuthAuthorizationError &&
+        err.code === "invalid_grant" &&
+        isDynamicMcpClientId(clientId) &&
+        !(await clientStore.getById(clientId));
+      if (missingClient) {
+        return c.json(
+          {
+            error: "invalid_client",
+            error_description: "Unknown or expired MCP client",
+          },
+          400,
+        );
+      }
       return c.json(
         {
           error:
@@ -1149,6 +1252,9 @@ export function mcpOAuthRoutes(deps: McpOAuthRouteDeps): Hono {
       );
     }
   });
+
+  // The owner routes below are for a server with one owner and its own stores.
+  if (transactions) return app;
 
   app.get("/v1/mcp/oauth/authorizations/:id", async (c) => {
     const err = await requireOwner(c);
@@ -1271,7 +1377,7 @@ export function mcpStreamableHttpRoutes(deps: McpRouteDeps): Hono {
     c: Context,
   ): PersonalServerDataApiDeps | Response {
     try {
-      return buildDataApiDeps(deps);
+      return buildDataApiDeps(deps, MCP_SERVER_PARTS);
     } catch (caught) {
       deps.logger.error({ err: caught }, "mcp route data deps failed");
       return c.json(
@@ -1378,6 +1484,7 @@ export function mcpStreamableHttpRoutes(deps: McpRouteDeps): Hono {
           serverSigner: deps.serverSigner,
           serverAddress: deps.serverAddress,
           paymentEnabled: true,
+          cloudStorageOff: deps.cloudStorageOff,
           ownAppAccountUrl: deps.ownAppAccountUrl,
         },
         gateway: deps.gateway,

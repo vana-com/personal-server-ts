@@ -1253,18 +1253,31 @@ export function createLiteCanonicalStore(deps: {
             tx,
             rowKey(op.connectionId, op.declaration.stream, op.recordKey),
           );
+          const key: string | string[] =
+            op.declaration.primaryKey.length === 1
+              ? op.kind === "upsert"
+                ? (op.data[op.declaration.primaryKey[0]] as string)
+                : op.recordKey
+              : JSON.parse(op.recordKey);
+          // spec-core §4: a delete's `data` carries every primary-key field,
+          // matching `key`. A local delete names only its key, so its data is
+          // exactly those fields.
+          const keyParts = Array.isArray(key) ? key : [key];
           const decision = planIngest(
             0,
             {
               instance: op.connectionId,
               stream: op.declaration.stream,
-              key:
-                op.declaration.primaryKey.length === 1
-                  ? op.kind === "upsert"
-                    ? (op.data[op.declaration.primaryKey[0]] as string)
-                    : op.recordKey
-                  : JSON.parse(op.recordKey),
-              data: op.kind === "upsert" ? op.data : null,
+              key,
+              data:
+                op.kind === "upsert"
+                  ? op.data
+                  : Object.fromEntries(
+                      op.declaration.primaryKey.map((field, i) => [
+                        field,
+                        keyParts[i],
+                      ]),
+                    ),
               emitted_at: op.emittedAt,
               op: op.kind,
             },
@@ -1276,6 +1289,7 @@ export function createLiteCanonicalStore(deps: {
                 : undefined,
             (_s, _i, data) =>
               declaration.validateData(data) ? null : "invalid_record_data",
+            { storedKeys: true },
           );
           if (decision.outcome.outcome === "rejected")
             throw new Error(decision.outcome.reason);

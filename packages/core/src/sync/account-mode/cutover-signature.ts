@@ -10,7 +10,7 @@ import type { ServerSigner } from "../../signing/signer.js";
 import { ProtocolError } from "../../errors/catalog.js";
 
 // Policy 3 is immutable: the hash commits to the exact gateway write policy.
-const NAMESPACE_CLAUSES =
+export const NAMESPACE_CLAUSES =
   "canonical=nonempty-no-whitespace-no-controls-0000-001f-007f;comparison=case-sensitive-no-decoding-or-normalization;allowed=vana.system.dot-nonempty,pdpp.dot-connector-without-dot-or-tilde-then-tilde-and-empty-or-16-lowercase-hex-then-optional-dot-nonempty-stream,pdpp_replica_v1.dot-32-lowercase-hex";
 export const STREAM_CUTOVER_POLICY_HASH = keccak256(
   toHex(

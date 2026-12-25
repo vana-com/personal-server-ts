@@ -28,7 +28,10 @@ import { parseDeclaration } from "./declaration.js";
 
 const SOURCE_ID = "https://registry.pdpp.dev/connectors/conformance";
 
-function normativeDocument(consentTimeField?: string): string {
+function normativeDocument(
+  consentTimeField?: unknown,
+  createdAt: Record<string, unknown> = { type: "string", format: "date-time" },
+): string {
   return JSON.stringify({
     protocol_version: "0.1.0",
     source: { kind: "connector", id: SOURCE_ID },
@@ -44,7 +47,7 @@ function normativeDocument(consentTimeField?: string): string {
           type: "object",
           properties: {
             id: { type: "string" },
-            created_at: { type: "string" },
+            created_at: createdAt,
           },
           additionalProperties: false,
         },
@@ -91,6 +94,56 @@ describe("§5.2 consent_time_field references", () => {
     expect(parsed.failure.message).toContain(
       "consent_field_the_schema_does_not_declare",
     );
+  });
+
+  it("accepts a consent_time_field declared as a date string", () => {
+    const parsed = parseDeclaration(
+      normativeDocument("created_at", { type: "string", format: "date" }),
+      SOURCE_ID,
+    );
+    expect(parsed.ok).toBe(true);
+  });
+
+  it("accepts a nullable date-time consent_time_field", () => {
+    const parsed = parseDeclaration(
+      normativeDocument("created_at", {
+        type: ["string", "null"],
+        format: "date-time",
+      }),
+      SOURCE_ID,
+    );
+    expect(parsed.ok).toBe(true);
+  });
+
+  it("refuses a consent_time_field declared without a date format", () => {
+    const parsed = parseDeclaration(
+      normativeDocument("created_at", { type: "string" }),
+      SOURCE_ID,
+    );
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) return;
+    expect(parsed.failure.code).toBe("invalid_document");
+    expect(parsed.failure.message).toContain("consent_time_field");
+    expect(parsed.failure.message).toContain("created_at");
+  });
+
+  it("refuses a consent_time_field declared as a non-string", () => {
+    const parsed = parseDeclaration(
+      normativeDocument("created_at", { type: "number", format: "date-time" }),
+      SOURCE_ID,
+    );
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) return;
+    expect(parsed.failure.code).toBe("invalid_document");
+    expect(parsed.failure.message).toContain("consent_time_field");
+  });
+
+  it("refuses a non-string consent_time_field value", () => {
+    const parsed = parseDeclaration(normativeDocument(123), SOURCE_ID);
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) return;
+    expect(parsed.failure.code).toBe("invalid_document");
+    expect(parsed.failure.message).toContain("consent_time_field");
   });
 
   it("applies the same check to the internal flat shape", () => {

@@ -1,4 +1,6 @@
-import { grantIsCandidate } from "../../pdpp/types.js";
+import { noteFieldStep } from "../../pdpp-http/pdpp-field-step-hook.js";
+import { grantUsesLockedRules } from "../../pdpp/types.js";
+import { storedTimeIsInvalid } from "../../pdpp/time.js";
 import { PdppError } from "../../errors/pdpp-catalog.js";
 import {
   findStreamGrant,
@@ -22,6 +24,13 @@ import type { StreamDeclaration } from "./stream-declaration.js";
 export interface ResolvedReadScope {
   instanceIds: string[];
   fields?: string[];
+  /**
+   * Owner reads only: the fields one instance's rows are served with, from the
+   * declaration that governs that instance. Set by the read after it resolves
+   * its projection (`resolveOwnerProjection`); `fields` stays the request-level
+   * list that binds cursors.
+   */
+  fieldsFor?: (instance: string) => string[] | undefined;
   streamGrant?: StreamGrant; // undefined for owner tokens (no grant)
   /** Core v0.1 sparse-read floor, capped by the frozen grant fields. */
   schemaRequiredFloor: boolean;
@@ -30,35 +39,79 @@ export interface ResolvedReadScope {
 export function resolveReadScope(
   context: PdppTokenContext,
   stream: string,
-  declaration: StreamDeclaration | undefined,
+  /**
+   * The current declaration, or a lookup for it. A client read resolves the
+   * lookup only after its grant checks pass, so a `fields` request outside
+   * the grant is refused before any source-schema lookup (spec-core §4
+   * "Effective projection"; §9 RS item 32).
+   */
+  declarationOrLookup:
+    StreamDeclaration | undefined | (() => StreamDeclaration | undefined),
   requestedFields?: string[],
 ): ResolvedReadScope {
   if (!context.active) {
     throw mapInactiveToError(context);
   }
-
-  if (!declaration) {
-    throw new PdppError("not_found", `Stream '${stream}' not found`);
-  }
+  const lookup = () =>
+    typeof declarationOrLookup === "function"
+      ? declarationOrLookup()
+      : declarationOrLookup;
 
   if (context.tokenKind === "owner") {
+    const declaration = lookup();
+    if (!declaration) {
+      throw new PdppError("not_found", `Stream '${stream}' not found`);
+    }
     // Owner tokens carry no grant: full current-capability read, but still
     // scoped to the owner's own subject — enforced by the caller passing
     // only that subject's instance_ids into the store query, which for the
     // owner-token case is "every instance belonging to subjectId". This
     // module doesn't own instance-to-subject resolution (that's the RS
-    // route layer's data-store lookup); it returns `undefined` fields (no
-    // projection restriction) since an owner token has no grant field list.
-    // An owner token has no grant and so no projection to floor: the owner
-    // reads their own records whole.
+    // route layer's data-store lookup).
+    //
+    // The owner projection is still floored at the schema-required fields:
+    // a sparse owner read keeps them, exactly as an owner view does. When
+    // the declaration names its fields, a requested name outside that set
+    // is unknown. A declaration with no field list and no requested fields
+    // keeps the unrestricted (whole-record) projection.
+    const declaredFields = declaration.declaredFields;
+    if (declaredFields && requestedFields && requestedFields.length > 0) {
+      const declared = new Set([
+        ...declaredFields,
+        ...declaration.requiredFields,
+      ]);
+      const unknown = [
+        ...new Set(requestedFields.filter((f) => !declared.has(f))),
+      ];
+      if (unknown.length > 0) {
+        throw new PdppError(
+          "unknown_field",
+          `Unknown fields for stream '${stream}': ${unknown.join(", ")}`,
+          { param: "fields" },
+        );
+      }
+    }
     return {
       instanceIds: [],
-      fields: requestedFields,
-      schemaRequiredFloor: false,
+      fields:
+        !declaredFields && (!requestedFields || requestedFields.length === 0)
+          ? undefined
+          : resolveReadFields(
+              requestedFields,
+              [
+                ...new Set([
+                  ...(declaredFields ?? []),
+                  ...declaration.requiredFields,
+                ]),
+              ],
+              declaration.requiredFields,
+            ),
+      schemaRequiredFloor: true,
     };
   }
 
   // Client token: requires an active resolved grant.
+  noteFieldStep("active-grant");
   if (!context.grant) {
     throw new PdppError("grant_invalid", "Client token has no resolved grant");
   }
@@ -71,6 +124,7 @@ export function resolveReadScope(
     );
   }
 
+  noteFieldStep("stream-authorized");
   if (
     streamGrant.fields.length === 0 ||
     streamGrant.instance_ids.length === 0
@@ -84,7 +138,7 @@ export function resolveReadScope(
   }
 
   if (
-    grantIsCandidate(context.grant) &&
+    grantUsesLockedRules(context.grant) &&
     streamGrant.time_constraint &&
     !["date", "date-time"].includes(streamGrant.time_constraint.type ?? "")
   ) {
@@ -94,21 +148,48 @@ export function resolveReadScope(
     );
   }
 
+  // spec-core §4 "Effective projection": "If Q is not a subset of G, the RS
+  // MUST reject the whole read with HTTP 403 `field_not_granted` before any
+  // source-schema or record-data lookup." The grant and stream are resolved
+  // above; the declaration is looked up only after this check (RS 31, 32).
+  if (requestedFields && requestedFields.length > 0) {
+    noteFieldStep("field-comparison");
+    const ungranted = [
+      ...new Set(
+        requestedFields.filter((f) => !streamGrant.fields.includes(f)),
+      ),
+    ];
+    if (ungranted.length > 0) {
+      throw new PdppError(
+        "field_not_granted",
+        `Fields not granted for stream '${stream}': ${ungranted.join(", ")}`,
+        { param: "fields" },
+      );
+    }
+  }
+
+  noteFieldStep("source-schema");
+  const declaration = lookup();
+  if (!declaration) {
+    throw new PdppError("not_found", `Stream '${stream}' not found`);
+  }
+
   // Issuance resolves required fields into grant.fields. A later declaration
   // never adds authority. The current v0.1 sparse-read floor is restricted to
   // fields the grant already carries; private v0.2 selects exactly. The
   // candidate freezes its floor in the grant itself.
   const schemaRequiredFloor = !grantIsV02(context.grant);
   let requiredFloor = declaration.requiredFields ?? [];
-  if (grantIsCandidate(context.grant)) {
+  if (grantUsesLockedRules(context.grant)) {
     const frozen = streamGrant.required_fields;
     if (
       !Array.isArray(frozen) ||
+      new Set(frozen).size !== frozen.length ||
       frozen.some((f) => !streamGrant.fields.includes(f))
     ) {
       throw new PdppError(
         "grant_invalid",
-        "Candidate grant has no frozen required-field floor within its fields",
+        "Candidate grant has no unique frozen required-field floor within its fields",
       );
     }
     requiredFloor = frozen;
@@ -163,15 +244,8 @@ function resolveReadFields(
 ): string[] {
   const allowed = [...granted];
   if (!requested || requested.length === 0) return allowed;
-  for (const field of requested) {
-    if (!allowed.includes(field)) {
-      throw new PdppError(
-        "invalid_request",
-        `Field '${field}' is not in this grant's authorized fields for the stream`,
-        { param: "fields" },
-      );
-    }
-  }
+  // `resolveReadScope` refused every requested name outside the grant before
+  // the declaration lookup (field_not_granted); none reaches here.
   const floor = requiredFloor.filter((field) => granted.includes(field));
   return [...new Set([...requested, ...floor])];
 }
@@ -184,12 +258,23 @@ function resolveReadFields(
 export function recordWithinGrantTimeConstraint(
   data: Record<string, unknown>,
   streamGrant: StreamGrant | undefined,
+  /**
+   * Called when the record is excluded because its stored consent-time value
+   * is present but not a valid time (spec-core: the server SHOULD tell the
+   * operator). Receives the field name only, never the value.
+   */
+  onInvalidStoredTime?: (field: string) => void,
 ): boolean {
   if (!streamGrant?.time_constraint) return true;
-  const value = data[streamGrant.time_constraint.field];
+  const constraint = streamGrant.time_constraint;
+  const value = data[constraint.field];
+  if (storedTimeIsInvalid(value, constraint)) {
+    onInvalidStoredTime?.(constraint.field);
+    return false;
+  }
   return withinTimeConstraint(
     typeof value === "string" ? value : undefined,
-    streamGrant.time_constraint,
+    constraint,
   );
 }
 
@@ -208,7 +293,7 @@ export function recordKeyWithinGrantResources(
  * Exported so every route answers an inactive token with the SAME reason.
  * `/v1/streams` previously inlined a flat `authentication_error` while record
  * reads used this mapping, so one revoked grant produced a 401 on one endpoint
- * and a 403 `grant_revoked` on another.
+ * and a 401 `grant_revoked` on another.
  */
 export function mapInactiveToError(context: PdppTokenContext): PdppError {
   switch (context.inactiveReason) {
@@ -216,6 +301,21 @@ export function mapInactiveToError(context: PdppTokenContext): PdppError {
       return new PdppError("grant_revoked", "Grant has been revoked");
     case "grant_expired":
       return new PdppError("grant_expired", "Grant has expired");
+    case "grant_invalid":
+      return new PdppError(
+        "grant_invalid",
+        "Grant cannot be bound to an instance on this server",
+      );
+    case "unsupported_version":
+      return new PdppError(
+        "unsupported_version",
+        "Grant version is not supported",
+      );
+    case "unsupported_legacy_shape":
+      return new PdppError(
+        "authorization_state.unsupported_legacy_shape",
+        "This grant was issued under rules that predate PDPP Core v0.1.0; fresh consent is required",
+      );
     case "expired":
     case "revoked":
     case "unknown":

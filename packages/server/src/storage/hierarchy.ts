@@ -29,7 +29,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { Readable } from "node:stream";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   DataFileEnvelopeSchema,
@@ -53,21 +53,15 @@ import {
   type ReadScopeBlocksResponse,
 } from "@opendatalabs/personal-server-ts-core/storage/blocks";
 import { previewJsonEnvelopePrefix } from "@opendatalabs/personal-server-ts-core/storage/preview";
-import type { LegacyWriteHold } from "@opendatalabs/personal-server-ts-core/storage/legacy-write-seal";
+import type {
+  LegacyScopeWriteHold,
+  LegacyWriteHold,
+} from "@opendatalabs/personal-server-ts-core/storage/legacy-write-seal";
+import { fsyncDirectory, fsyncDirectorySync } from "./fsync.js";
 
 const TEXT_PAGE_MEDIA_TYPE = "text/plain; charset=utf-8";
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
-
-function syncDirectory(path: string): void {
-  if (process.platform === "win32") return;
-  const fd = openSync(path, "r");
-  try {
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-}
 
 export class PublishedDataFileError extends Error {
   constructor(
@@ -90,6 +84,7 @@ export function publishDataFile(
   bytes: Uint8Array,
   operation?: string,
 ): WriteResult {
+  _hold.checkScope(envelope.scope);
   const path = buildDataFilePath(
     options.dataDir,
     envelope.scope,
@@ -101,7 +96,9 @@ export function publishDataFile(
     missing.push(parent);
   }
   mkdirSync(dir, { recursive: true });
-  for (const created of missing.reverse()) syncDirectory(dirname(created));
+  for (const created of missing.reverse()) {
+    fsyncDirectorySync(dirname(created));
+  }
   const temp = `${path}.tmp.${operation ?? randomUUID()}`;
   rmSync(temp, { force: true });
   let published = false;
@@ -125,10 +122,10 @@ export function publishDataFile(
         }
       }
       published = true;
-      syncDirectory(dir);
+      fsyncDirectorySync(dir);
     } finally {
       rmSync(temp, { force: true });
-      syncDirectory(dir);
+      fsyncDirectorySync(dir);
     }
   } catch (err) {
     if (published) {
@@ -152,7 +149,7 @@ export function deleteDataFileSync(
   const path = buildDataFilePath(options.dataDir, scope, collectedAt);
   rmSync(path, { force: true });
   if (operation) rmSync(`${path}.tmp.${operation}`, { force: true });
-  if (existsSync(dirname(path))) syncDirectory(dirname(path));
+  if (existsSync(dirname(path))) fsyncDirectorySync(dirname(path));
   rmSync(buildBlockDir(options.dataDir, scope, collectedAt), {
     recursive: true,
     force: true,
@@ -171,7 +168,7 @@ export function retireDataFileSync(
   rmSync(path, { force: true });
   if (existsSync(dirname(path))) {
     authority();
-    syncDirectory(dirname(path));
+    fsyncDirectorySync(dirname(path));
   }
   authority();
   rmSync(buildBlockDir(options.dataDir, scope, collectedAt), {
@@ -185,10 +182,26 @@ export function deleteFirstSeenLedgerSync(
   scope: string,
 ): void {
   try {
-    rmSync(buildFirstSeenLedgerPath(options.dataDir, scope), { force: true });
+    eraseFirstSeenLedgerSync(options, scope);
   } catch {
-    /* Derived sidecar cleanup must not block data deletion. */
+    /* Ordinary scope deletion is best effort for derived sidecars. */
   }
+}
+
+/** Whole-source deletion must keep its intent open if a sidecar survives. */
+export function eraseFirstSeenLedgerSync(
+  options: HierarchyManagerOptions,
+  scope: string,
+): void {
+  const path = buildFirstSeenLedgerPath(options.dataDir, scope);
+  const directory = dirname(path);
+  if (!existsSync(directory)) return;
+  const file = basename(path);
+  for (const entry of readdirSync(directory)) {
+    if (entry === file || entry.startsWith(`${file}.tmp.`))
+      rmSync(join(directory, entry), { force: true });
+  }
+  fsyncDirectorySync(directory);
 }
 
 export function snapshotScopeFiles(
@@ -213,8 +226,8 @@ export function snapshotScopeFiles(
     directories.push(path);
   }
   for (const path of [
-    buildScopeDir(resolve(options.dataDir), scope),
-    buildScopeDir(join(resolve(options.dataDir), "blocks"), scope),
+    resolve(buildScopeDir(resolve(options.dataDir), scope)),
+    resolve(buildScopeDir(join(resolve(options.dataDir), "blocks"), scope)),
   ]) {
     for (
       let parent = dirname(path);
@@ -235,7 +248,7 @@ export function deleteScopeFilesSync(
 ): void {
   for (const path of snapshot.files) rmSync(path, { force: true });
   for (const dir of new Set(snapshot.files.map(dirname))) {
-    if (existsSync(dir)) syncDirectory(dir);
+    if (existsSync(dir)) fsyncDirectorySync(dir);
   }
   for (const path of snapshot.directories) {
     try {
@@ -244,7 +257,7 @@ export function deleteScopeFilesSync(
       const code = (err as NodeJS.ErrnoException).code;
       if (code !== "ENOENT" && code !== "ENOTEMPTY") throw err;
     }
-    if (existsSync(dirname(path))) syncDirectory(dirname(path));
+    if (existsSync(dirname(path))) fsyncDirectorySync(dirname(path));
   }
 }
 
@@ -254,12 +267,17 @@ export function deleteScopeFilesSync(
  * sealed region stages first and publishes the stage with its `hold`.
  */
 export async function writeDataFile(
-  hold: LegacyWriteHold,
+  hold: LegacyScopeWriteHold,
   options: HierarchyManagerOptions,
   envelope: DataFileEnvelope,
 ): Promise<WriteResult> {
   const staged = await stageDataFile(options, envelope);
-  await publishStagedDataFile(hold, staged.stagePath, staged.finalPath);
+  await publishStagedDataFile(
+    hold,
+    envelope.scope,
+    staged.stagePath,
+    staged.finalPath,
+  );
   return {
     path: staged.finalPath,
     relativePath: staged.relativePath,
@@ -291,18 +309,19 @@ export async function stageDataFile(
   const bytes = Buffer.from(JSON.stringify(envelope, null, 2), "utf-8");
   const handle = await openFile(stagePath, "wx");
   try {
-    await handle.writeFile(bytes);
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-  for (const directoryPath of directorySyncPaths) {
-    const directory = await openFile(directoryPath, "r");
     try {
-      await directory.sync();
+      await handle.writeFile(bytes);
+      await handle.sync();
     } finally {
-      await directory.close();
+      await handle.close();
     }
+    for (const directoryPath of directorySyncPaths) {
+      await fsyncDirectory(directoryPath, openFile);
+    }
+  } catch (error) {
+    // No caller has received this stage path yet, so only we can clean it up.
+    await rm(stagePath, { force: true }).catch(() => undefined);
+    throw error;
   }
   return {
     finalPath,
@@ -325,17 +344,14 @@ function collectDirectorySyncPaths(finalDir: string): string[] {
 
 /** Make a staged file the final one. Needs the `hold` of a sealed commit. */
 export async function publishStagedDataFile(
-  _hold: LegacyWriteHold,
+  hold: LegacyScopeWriteHold,
+  scope: string,
   stagePath: string,
   finalPath: string,
 ): Promise<void> {
+  hold.checkScope(scope);
   await rename(stagePath, finalPath);
-  const directory = await open(dirname(finalPath), "r");
-  try {
-    await directory.sync();
-  } finally {
-    await directory.close();
-  }
+  await fsyncDirectory(dirname(finalPath));
 }
 
 /** Read and parse a data file */

@@ -3,7 +3,7 @@ import type {
   WireSegment,
   WireSnapshotPart,
 } from "@opendatalabs/personal-server-ts-stream-sync";
-import type { LocalSyncDeps } from "./deps.js";
+import type { LocalReadDeps } from "./deps.js";
 import type { SqlStatement } from "./driver.js";
 
 interface Boundary {
@@ -13,7 +13,7 @@ interface Boundary {
   checked_metadata_hash: string;
 }
 export async function readDeclarationBoundary(
-  deps: Pick<LocalSyncDeps, "db">,
+  deps: Pick<LocalReadDeps, "db">,
   connectionId: string,
   generation: number,
 ): Promise<Boundary | undefined> {
@@ -53,7 +53,7 @@ export function declarationBoundaryStatement(
 
 /** Latch an observed declaration before any later network read can fail. */
 export async function observeDeclaration(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   generation: number,
   first: number,
@@ -75,7 +75,7 @@ export async function observeDeclaration(
 
 /** Verify the retained prefix before applying successors, then remember the boundary. */
 export async function validateDeclarationChain(
-  deps: LocalSyncDeps,
+  deps: LocalReadDeps,
   connectionId: string,
   head: WireSegment,
   dataHash: string,
@@ -93,7 +93,8 @@ export async function validateDeclarationChain(
   if (
     held?.first_position !== null &&
     held?.first_position !== undefined &&
-    head.position < held.first_position
+    head.position < held.first_position &&
+    head.metadata === undefined
   )
     throw new Error("apply: log rewound before its declared boundary");
   if (

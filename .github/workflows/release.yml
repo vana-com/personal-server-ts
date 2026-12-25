@@ -23,7 +23,12 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          registry-url: https://registry.npmjs.org
+      # npm OIDC Trusted Publishing needs npm 11.5.1 or later. Node 22 ships
+      # npm 10.9.x, and semantic-release shells out to the npm on PATH.
+      - name: Use npm with OIDC Trusted Publishing support
+        run: |
+          npm install -g npm@11
+          npm --version
       - run: npm ci
       - run: npm run build
       # The merged pull request's head already passed "Test (Node 22)" under
@@ -50,5 +55,3 @@ jobs:
       - run: npx semantic-release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

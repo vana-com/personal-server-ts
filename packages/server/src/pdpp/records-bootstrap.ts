@@ -1,3 +1,4 @@
+import { toStreamDeclarations } from "@opendatalabs/personal-server-ts-core/pdpp-http";
 import type { ConnectionLink } from "@opendatalabs/personal-server-ts-core/localdb";
 /**
  * Boot the PDPP Resource Server for a real Personal Server.
@@ -27,9 +28,20 @@ import type { ConnectionLink } from "@opendatalabs/personal-server-ts-core/local
  * Returns undefined when the AS did not mount, which leaves the resource
  * surface unmounted too. An RS with no authorization server cannot enforce a
  * grant, and a resource server that cannot enforce is worse than absent.
+ *
+ * Operator policy (PDPP Core §9 RS item 29): the operator does not use owner
+ * data held in this Resource Server role for AI training, except under a
+ * training grant issued to it as a client. See docs/pdpp-operator-policy.md.
  */
 
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import {
+  chmodSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import type { Database } from "better-sqlite3";
 import type { Logger } from "pino";
 import type { DeclarationSnapshot } from "@opendatalabs/personal-server-ts-core/pdpp";
@@ -53,7 +65,13 @@ import {
   type RetainedDeclaration,
 } from "@opendatalabs/personal-server-ts-core/sync";
 import type { CanonicalLegacyReadStore } from "@opendatalabs/personal-server-ts-core/storage/canonical-legacy-projection";
-import type { PdppAuthRouteDeps } from "../routes/pdpp-auth.js";
+import {
+  pdppIssuerIdentifier,
+  type PdppAuthRouteDeps,
+} from "../routes/pdpp-auth.js";
+import type { PdppChainEnforcementPort } from "../routes/pdpp-records.js";
+import { canonicalSourceIdCandidate } from "./source-id-compat.js";
+import type { StreamSyncHeldSources } from "./stream-sync-held-sources.js";
 import {
   createSqliteRecordStore,
   PdppBindingError,
@@ -116,6 +134,8 @@ export function resolveReplication(
 
 export interface PdppRecordsDeps {
   connectionLink?: ConnectionLink;
+  /** Design 2 read gate, set by the host when `pdpp.chainGrants` is on. */
+  chainEnforcement?: PdppChainEnforcementPort;
   store: PdppRecordStore;
   /** See `AppDeps.pdpp.reads`. */
   reads: PdppReplicaReads;
@@ -125,13 +145,29 @@ export interface PdppRecordsDeps {
   declarations: StreamDeclarationRegistry;
   instancesForSubject?: (subjectId: string) => string[];
   instancesForSource?: (subjectId: string, sourceId: string) => string[];
-  /** The registered source a connector id names, if any. */
+  /**
+   * The connections an owner may read for a source: its registered ones, else
+   * the ones the stream-sync database holds. Readers use this; the registry
+   * routes keep `instancesForSource`, which names registered connections only.
+   */
+  readableInstancesForSource?: (
+    subjectId: string,
+    sourceId: string,
+  ) => string[];
+  /** Re-read what the stream-sync database holds, before a mint or a read. */
+  refreshHeldSources?: () => Promise<void>;
+  /** The streams the stream-sync database holds for a connection's connector. */
+  heldStreamsOf?: (instance: string) => readonly string[];
+  /** The source a connector id names: a registered one, else one held. */
   sourceIdForConnector?: (connector: string) => string | undefined;
   readBlobBytes?: (
     blobId: string,
   ) => Promise<Uint8Array<ArrayBuffer> | undefined>;
-  resource: string;
-  authorizationServers?: string[];
+  /** RFC 9728 `resource`: resolved per request, as the origin can change. */
+  resource: () => string;
+  authorizationServers?: () => string[];
+  /** Seals RS cursors and sync tokens; see `cursorSealKeyFor`. */
+  cursorSealKey?: Uint8Array;
 }
 
 /**
@@ -170,6 +206,25 @@ export function legacyScopeRecords(
         ? (bytes as Uint8Array<ArrayBuffer> | undefined)
         : new Uint8Array(bytes);
     },
+    // Forwarded as-is: the confirmed reader applies its own reference gate.
+    // Absent on a confirmed reader that has no window source.
+    ...(confirmed.getBlobRange && {
+      getBlobRange: (blobId: string, start: number, endInclusive: number) =>
+        confirmed.getBlobRange!(blobId, start, endInclusive),
+    }),
+  };
+}
+
+/** The canonical source id a Desktop connector key stands for. */
+const HELD_SOURCE_PREFIX = "https://registry.pdpp.dev/sources/";
+
+function bareStreamDeclaration(stream: string): StreamDeclaration {
+  return {
+    name: stream,
+    semantics: "mutable_state",
+    primaryKey: [],
+    cursorField: "",
+    requiredFields: [],
   };
 }
 
@@ -181,11 +236,13 @@ export interface CreatePdppRecordsDepsOptions {
   /** The server's own database; records live alongside the rest of its state. */
   db: Database;
   serverOwner: `0x${string}` | undefined;
-  resource: string;
+  resource: string | (() => string);
   logger: Logger;
   configuredMethods?: { sourceId: string; methodId: string }[];
   /** `config.replication.enabled`; see `openRecordStore`. */
   replication: boolean;
+  /** What the owner's stream-sync database holds; absent where none is open. */
+  heldSources?: StreamSyncHeldSources;
   /**
    * The running replication host's store and reader port. The resource
    * server then writes through the receiver's store instance and reads
@@ -224,6 +281,8 @@ export function registerLegacyDataConnections(options: {
     const binding = store.getInstanceBinding(instance);
     if (
       binding.deletedAt !== null ||
+      (binding.sourceId === null &&
+        store.listHeldStreams(instance).length > 0) ||
       (binding.method !== method &&
         !(
           binding.method === null &&
@@ -245,7 +304,8 @@ export function registerLegacyDataConnections(options: {
       if (!(error instanceof PdppBindingError)) throw error;
       if (
         error.reason !== "connection_deleted" &&
-        error.reason !== "connection_conflict"
+        error.reason !== "connection_conflict" &&
+        error.reason !== "source_delete_in_progress"
       ) {
         throw error;
       }
@@ -261,6 +321,9 @@ export function createPdppRecordsDeps(
   options: CreatePdppRecordsDepsOptions,
 ): PdppRecordsDeps | undefined {
   const { pdppAuth, logger } = options;
+  const resource = options.resource;
+  const resourceOf = () =>
+    typeof resource === "function" ? resource() : resource;
 
   // No authorization server means no authority to enforce against.
   if (!pdppAuth || !options.serverOwner) return undefined;
@@ -301,6 +364,24 @@ export function createPdppRecordsDeps(
   const store =
     options.replica?.store ?? openRecordStore(options.db, options.replication);
 
+  function declaredBinding(
+    sourceId: string,
+    method: string,
+    instance: string,
+  ): boolean {
+    return store.listHeldStreams(instance).every((stream) => {
+      const claims = new Set(
+        sources.flatMap((source) =>
+          configuredMethods.get(source.sourceId)?.includes(method) &&
+          source.streams.some((declared) => declared.name === stream)
+            ? [source.sourceId]
+            : [],
+        ),
+      );
+      return claims.size === 1 && claims.has(sourceId);
+    });
+  }
+
   // Register account 1 only for an empty source registry. Never add a legacy
   // fallback beside a connection that the owner already registered.
   for (const source of sources) {
@@ -314,6 +395,8 @@ export function createPdppRecordsDeps(
     const binding = store.getInstanceBinding(instance);
     if (
       binding.deletedAt !== null ||
+      (binding.sourceId === null &&
+        !declaredBinding(source.sourceId, method, instance)) ||
       (binding.method !== method &&
         !(
           binding.method === null &&
@@ -339,7 +422,8 @@ export function createPdppRecordsDeps(
       if (!(error instanceof PdppBindingError)) throw error;
       if (
         error.reason !== "connection_deleted" &&
-        error.reason !== "connection_conflict"
+        error.reason !== "connection_conflict" &&
+        error.reason !== "source_delete_in_progress"
       ) {
         throw error;
       }
@@ -362,17 +446,72 @@ export function createPdppRecordsDeps(
     }
   }
 
-  const sourceRegistry = createSourceStreamDeclarationRegistry(sources);
+  // A switched account's stream-sync database is its only store, so what it
+  // holds is readable whichever device collected it and whether or not this
+  // device has a method for the connector. A held connection has no registry
+  // row; its handle is the legacy one, `<connector>:<owner>`, and it is used
+  // only while that handle is unregistered, so a registered or deleted
+  // connection is never read around.
+  const heldSources = options.heldSources;
+  const heldHandle = (connector: string) => `${connector}:${subjectId}`;
+  const heldConnectorOf = (instance: string) =>
+    heldSources?.connectors().find((c) => heldHandle(c) === instance);
+  const isUnregistered = (instance: string) => {
+    const binding = store.getInstanceBinding(instance);
+    return binding.sourceId === null && binding.deletedAt === null;
+  };
+
+  // The boot snapshots name the sources this RS serves, but they are not
+  // the current declaration for a source: an operator can republish through
+  // POST /pdpp/declarations, which writes the live registry behind
+  // `pdppAuth.resolveDeclaration`. Owner stream metadata and records reads
+  // both resolve through `declarations` below, so it must follow that live
+  // registry on every read or both keep serving the boot-time fields.
+  // Projections are cached by snapshot digest; the boot streams remain the
+  // fallback for a source the live registry does not resolve.
+  const projected = new Map<
+    string,
+    { digest: string; streams: StreamDeclaration[] }
+  >();
+  const currentRegistry = () =>
+    createSourceStreamDeclarationRegistry(
+      sources.map((source) => {
+        const snapshot = pdppAuth.resolveDeclaration?.(source.sourceId);
+        if (!snapshot) return source;
+        const cached = projected.get(source.sourceId);
+        if (cached?.digest === snapshot.digest) {
+          return { ...source, streams: cached.streams };
+        }
+        const streams = toStreamDeclarations(snapshot);
+        projected.set(source.sourceId, { digest: snapshot.digest, streams });
+        return { ...source, streams };
+      }),
+    );
   const declarations: StreamDeclarationRegistry = {
-    get: (stream, sourceId) => sourceRegistry.get(stream, sourceId),
+    get: (stream, sourceId) => currentRegistry().get(stream, sourceId),
     forInstance(instance, stream) {
       // Resolve authority from the live connection registry on every read.
       // A deleted or unregistered handle has no source declaration.
       const sourceId = store.getInstanceBinding(instance).sourceId;
-      return sourceId ? sourceRegistry.get(stream, sourceId) : undefined;
+      if (sourceId) return currentRegistry().get(stream, sourceId);
+      const connector = heldConnectorOf(instance);
+      if (
+        !connector ||
+        !isUnregistered(instance) ||
+        !heldSources!.streamsOf(connector).includes(stream)
+      ) {
+        return undefined;
+      }
+      // A declaration only answers whether the stream exists; a held stream
+      // that no retained declaration describes is bare.
+      const heldSourceId = heldSourceIdOf(connector);
+      return (
+        (heldSourceId && currentRegistry().get(stream, heldSourceId)) ||
+        bareStreamDeclaration(stream)
+      );
     },
-    declares: (stream) => sourceRegistry.declares(stream),
-    list: () => sourceRegistry.list(),
+    declares: (stream) => currentRegistry().declares(stream),
+    list: () => currentRegistry().list(),
   };
 
   const sourcesForMethod = (connector: string) =>
@@ -383,16 +522,53 @@ export function createPdppRecordsDeps(
     const matching = sourcesForMethod(connector);
     return matching.length === 1 ? matching[0]!.sourceId : undefined;
   };
+  // The source a held connector belongs to: its registered one, else the
+  // canonical id Desktop's own source key stands for.
+  const heldSourceIdOf = (connector: string) =>
+    sourceIdForConnector(connector) ?? canonicalSourceIdCandidate(connector);
+  const heldInstancesOf = (sourceId: string) =>
+    (heldSources?.connectors() ?? [])
+      .filter((connector) => heldSourceIdOf(connector) === sourceId)
+      .map(heldHandle)
+      .filter(isUnregistered);
+  // The one precedence rule, used by the mint and by every read: a source's
+  // registered connections serve it; held connections serve it only while it
+  // has none. A registered connection links to the connector its method names
+  // (see `connectionLink`), so its data is read whether or not this device
+  // configures that method.
+  const registeredInstancesOf = (sourceId: string) =>
+    store.listConnections(sourceId).map((connection) => connection.instance);
+  const readableInstancesOf = (sourceId: string) => {
+    const registered = registeredInstancesOf(sourceId);
+    return registered.length > 0 ? registered : heldInstancesOf(sourceId);
+  };
+  /**
+   * The source a request names (a connector id or its canonical id) that only
+   * held connections serve: the mint resolves it exactly when the read will.
+   */
+  const heldSourceFor = (requested: string) => {
+    const connector = requested.startsWith(HELD_SOURCE_PREFIX)
+      ? requested.slice(HELD_SOURCE_PREFIX.length)
+      : requested;
+    const sourceId = heldSourceIdOf(connector);
+    return sourceId &&
+      registeredInstancesOf(sourceId).length === 0 &&
+      heldInstancesOf(sourceId).length > 0
+      ? sourceId
+      : undefined;
+  };
   // Desktop exchanges the logical stream's connector key for its owner token.
   // AS and RS must resolve that same verified method to the same source.
   const previousSourceResolver = pdppAuth.resolveConnectionSourceId;
+  pdppAuth.refreshConnectionSources =
+    heldSources && (() => heldSources.refresh());
   pdppAuth.resolveConnectionSourceId = (requested) => {
     const matching = sourcesForMethod(requested);
     return matching.length > 0
       ? matching.length === 1
         ? matching[0]!.sourceId
         : undefined
-      : previousSourceResolver?.(requested);
+      : (previousSourceResolver?.(requested) ?? heldSourceFor(requested));
   };
 
   const connectionInventory = (sourceId: string) => ({
@@ -404,6 +580,24 @@ export function createPdppRecordsDeps(
     sources.some((source) => source.sourceId === sourceId)
       ? connectionInventory(sourceId)
       : { eligibleFor: () => [] };
+  // An owner token's introspection lists each connection in its scope.
+  // Mirrors the RS owner read scope: only this server's owner, and a token
+  // with neither source nor instance scope reads nothing.
+  pdppAuth.tokens.ownerInstanceScope = (scope) => {
+    const { sourceId, instanceIds } = scope;
+    if (scope.subjectId.toLowerCase() !== subjectId) return [];
+    if (!sourceId && !instanceIds) return [];
+    const inScope = sourceId
+      ? [sourceId]
+      : sources.map((source) => source.sourceId);
+    return inScope.flatMap((source) =>
+      store
+        .listConnections(source)
+        .map((connection) => connection.instance)
+        .filter((instance) => !instanceIds || instanceIds.includes(instance))
+        .map((instance) => ({ source_id: source, instance })),
+    );
+  };
   pdppAuth.connectionState = (instance) => {
     const binding = store.getInstanceBinding(instance);
     return {
@@ -413,7 +607,7 @@ export function createPdppRecordsDeps(
   };
 
   logger.info(
-    { streams: streams.map((s) => s.name), resource: options.resource },
+    { streams: streams.map((s) => s.name), resource: resourceOf() },
     "PDPP Resource Server mounted at /v1",
   );
 
@@ -423,20 +617,41 @@ export function createPdppRecordsDeps(
     // Future multi-account registration must supply an explicit namespace here.
     connectionLink: (instance, stream) => {
       const binding = store.getInstanceBinding(instance);
-      if (binding.deletedAt !== null || binding.sourceId === null) return null;
+      if (binding.deletedAt !== null) return null;
+      if (binding.sourceId === null) {
+        const connector = heldConnectorOf(instance);
+        return connector && heldSources!.streamsOf(connector).includes(stream)
+          ? { connector, namespace: "" }
+          : null;
+      }
       const source = sources.find(
         (candidate) => candidate.sourceId === binding.sourceId,
       );
-      if (!source || !sourceRegistry.get(stream, source.sourceId)) return null;
+      if (!source || !declarations.get(stream, source.sourceId)) return null;
       // Source identity and collector identity differ (github vs github-browser).
       // The bound method is the connector_key of a verified retained manifest;
       // a source URL's basename is not authority to select its local database.
       const connector = binding.method;
-      return connector && sourceIdForConnector(connector) === source.sourceId
+      if (!connector) return null;
+      if (sourceIdForConnector(connector) === source.sourceId) {
+        return { connector, namespace: "" };
+      }
+      // The registered method is not one this device configures (retired,
+      // stale or changed). The connection still names its connector, and the
+      // stream-sync database still holds that connector's data for this source.
+      return heldSourceIdOf(connector) === source.sourceId &&
+        heldSources?.streamsOf(connector).includes(stream)
         ? { connector, namespace: "" }
         : null;
     },
-    sourceIdForConnector,
+    // `source=` naming a connector: a name only, so it holds whatever the
+    // source's connections are (registered or held).
+    sourceIdForConnector: (connector) =>
+      sourceIdForConnector(connector) ??
+      (heldSources?.connectors().includes(connector)
+        ? heldSourceIdOf(connector)
+        : undefined),
+    refreshHeldSources: heldSources && (() => heldSources.refresh()),
     store,
     // Without a replica receiver every reader reads the canonical store.
     reads: options.replica?.reads ?? (() => store),
@@ -466,16 +681,121 @@ export function createPdppRecordsDeps(
             .listConnections(sourceId)
             .map((connection) => connection.instance)
         : [],
+    readableInstancesForSource: (subject, sourceId) =>
+      subject.toLowerCase() === subjectId ? readableInstancesOf(sourceId) : [],
+    heldStreamsOf: (instance) => {
+      const connector = heldConnectorOf(instance);
+      return connector ? (heldSources?.streamsOf(connector) ?? []) : [];
+    },
     // Real boot wiring for GET /v1/blobs/:blobId: reads the same store the
     // blob was ingested into, so this deployment can only ever serve bytes
     // it verifiably stored -- store.getBlobBytes re-verifies size/sha256
     // against the recorded metadata on every read (fails closed on
     // corruption or metadata-only rows) rather than trusting the disk blindly.
     readBlobBytes: async (blobId) => store.getBlobBytes(blobId),
-    resource: options.resource,
-    // Co-located: this server is its own authorization server.
-    authorizationServers: [options.resource],
+    resource: resourceOf,
+    // Co-located: this server is its own authorization server. RFC 9728
+    // `authorization_servers` lists issuer identifiers, and the PDPP AS
+    // issuer is `<origin>/pdpp/v1` (RFC 8414 path insertion then finds the
+    // PDPP document, not the MCP one at the bare well-known). Resolved per
+    // request from the same origin as the AS issuer, so the two documents
+    // agree once a tunnel replaces the local origin.
+    authorizationServers: () => [pdppIssuerIdentifier(resourceOf())],
+    cursorSealKey: cursorSealKeyFor(options.db, logger),
   };
+}
+
+/**
+ * The key that seals page cursors and `changes_since` tokens (spec-core §4;
+ * §9 RS item 21), kept in a file beside the records database so a client's
+ * stored `next_changes_since` survives a restart. Not a database table: a
+ * new table would change the schema older builds open.
+ *
+ * - Absent: created with a fresh key, owner-only (0600), exclusively, so a
+ *   concurrent opener reads the winner's key.
+ * - Group- or world-accessible: repaired to 0600 and logged; when the repair
+ *   fails the file is not used (the key may have been read by others) and
+ *   this process seals with a key of its own.
+ * - Wrong length or unreadable as a key: replaced once, atomically (write a
+ *   temporary file, then rename), so the next boot reads the same new key
+ *   instead of drawing another one.
+ *
+ * An in-memory database gets a fresh key. Whoever can read the file can
+ * already read the database it sits beside.
+ */
+export function cursorSealKeyFor(
+  db: Pick<Database, "name">,
+  logger: Pick<Logger, "warn">,
+): Uint8Array {
+  const file =
+    db.name && db.name !== ":memory:"
+      ? `${db.name}.pdpp-cursor-key`
+      : undefined;
+  if (!file) return randomBytes(32);
+  const readValid = (): Buffer | undefined => {
+    const existing = readFileSync(file);
+    return existing.byteLength === 32 ? existing : undefined;
+  };
+  let mode: number | undefined;
+  try {
+    mode = statSync(file).mode;
+  } catch {
+    // Absent: created below.
+  }
+  if (mode === undefined) {
+    const key = randomBytes(32);
+    try {
+      writeFileSync(file, key, { mode: 0o600, flag: "wx" });
+      return key;
+    } catch {
+      // Another opener won the race: use its key (checked below).
+      try {
+        mode = statSync(file).mode;
+      } catch {
+        logger.warn(
+          "PDPP cursor key file cannot be created; sync tokens will not survive a restart",
+        );
+        return key;
+      }
+    }
+  }
+  if ((mode & 0o077) !== 0) {
+    try {
+      chmodSync(file, 0o600);
+      logger.warn(
+        { file },
+        "PDPP cursor key file was readable by others; its mode is now 0600",
+      );
+    } catch {
+      logger.warn(
+        { file },
+        "PDPP cursor key file is readable by others and cannot be repaired; it is not used",
+      );
+      return randomBytes(32);
+    }
+  }
+  try {
+    const existing = readValid();
+    if (existing) return existing;
+  } catch {
+    // Unreadable: replaced below.
+  }
+  const key = randomBytes(32);
+  const temporary = `${file}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    writeFileSync(temporary, key, { mode: 0o600, flag: "wx" });
+    renameSync(temporary, file);
+    logger.warn(
+      { file },
+      "PDPP cursor key file was corrupt and has been replaced; outstanding tokens are invalid",
+    );
+  } catch {
+    logger.warn(
+      { file },
+      "PDPP cursor key file is corrupt and cannot be replaced; sync tokens will not survive a restart",
+    );
+  }
+  return key;
 }
 
 /**
@@ -510,6 +830,9 @@ export function coLocatedAuthorizationService(
         grant: context.grant as PdppPortGrant | undefined,
         clientId: context.clientId,
         expiresAt: context.expiresAt,
+        ...(context.clientInstanceHandles && {
+          clientInstanceHandles: context.clientInstanceHandles,
+        }),
       };
     },
   };
@@ -598,39 +921,4 @@ export function createPdppSyncImporter(options: {
     legacyWriteSeal: options.legacyWriteSeal,
     logger,
   });
-}
-
-/**
- * Project a retained declaration onto the per-stream shapes the RS enforces.
- *
- * `cursorField` falls back to `emitted_at` because that is what both record
- * store backends actually sort by; naming a declared field the store does not
- * order by would produce cursors that resume at the wrong place.
- */
-function toStreamDeclarations(
-  snapshot: DeclarationSnapshot,
-): StreamDeclaration[] {
-  return snapshot.streams.map((stream) => ({
-    name: stream.name,
-    // From the declaration, defaulting to `mutable_state` when a declaration
-    // omits it so documents written before the field existed keep their exact
-    // meaning. Previously hardcoded, which silently coerced an `append_only`
-    // stream into upsert behavior and left a producer's claim unfalsifiable.
-    semantics: stream.semantics ?? ("mutable_state" as const),
-    primaryKey: stream.primary_key,
-    cursorField: "emitted_at",
-    consentTimeField: stream.consent_time_field,
-    requiredFields: stream.required_fields,
-    // The declared member list, carried rather than dropped: it is what makes
-    // a v0.2 grant's approved projection checkable against the snapshot the
-    // grant was resolved from. Without it the RS would have to treat any
-    // granted field as servable and answer from whatever a record happened to
-    // carry.
-    declaredFields: stream.fields,
-    // §8 stream metadata reports both; carried from the retained declaration
-    // rather than reconstructed, so what a client is told matches what the
-    // owner consented against.
-    ...(stream.schema && { schema: stream.schema }),
-    ...(stream.selection && { selection: stream.selection }),
-  }));
 }

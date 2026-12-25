@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 /**
  * A registry, a blob store and an author for Node composition and read tests.
@@ -219,7 +220,12 @@ export async function remoteFixture(
   async function head(
     stream: string,
     values: readonly JsonObject[],
-    options: { o?: number; primaryKey?: string[] } = {},
+    options: {
+      o?: number;
+      primaryKey?: string[];
+      /** Bytes the records name through `blob_ref`, uploaded with the run. */
+      blobs?: readonly { bytes: Uint8Array; mimeType?: string }[];
+    } = {},
   ) {
     declared.set(stream, options.primaryKey ?? ["id"]);
     author ??= await createAuthor();
@@ -237,6 +243,13 @@ export async function remoteFixture(
       await sync.intake.batch(runId, {
         batch: 0,
         records: values.map((data) => ({ stream, data })),
+      });
+    for (const blob of options.blobs ?? [])
+      await sync.blobs.put({
+        runId,
+        sha256: createHash("sha256").update(blob.bytes).digest("hex"),
+        mimeType: blob.mimeType ?? "application/octet-stream",
+        bytes: blob.bytes,
       });
     await sync.intake.end(
       runId,

@@ -1,5 +1,6 @@
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -265,7 +266,10 @@ it("wires trusted declarations into the production legacy view", () => {
     "utf8",
   );
   expect(bootstrap).toMatch(
-    /legacyScopeView: createLegacyScopeView\(\{[\s\S]*?declarations: pdppRecords\?\.declarations,/,
+    /const legacyScopeView = createLegacyScopeView\(\{[\s\S]*?declarations: pdppRecords\?\.declarations,/,
+  );
+  expect(bootstrap).toMatch(
+    /const app = createApp\(\{[\s\S]*?\n\s+legacyScopeView,/,
   );
 });
 
@@ -296,6 +300,7 @@ vi.mock("better-sqlite3", async (importOriginal) => {
 });
 
 const sourceKey = "conn_witness";
+const owner = "0x" + "ab".repeat(20);
 const stream = "messages";
 const nextSchema = {
   type: "object",
@@ -338,7 +343,12 @@ describe("offline declaration witness over the real SQLite store", () => {
     async (count) => {
       seed(count);
       seedDeclaration();
-      await expect(run()).resolves.toEqual({ verdict: "pass", checked: count });
+      await expect(run()).resolves.toEqual({
+        verdict: "pass",
+        checked: count,
+        store: "legacy",
+        storeRows: count,
+      });
       expect(opened).toHaveLength(2);
       expectClosed();
     },
@@ -371,9 +381,10 @@ describe("offline declaration witness over the real SQLite store", () => {
     seed();
     const declarationsDbPath = join(root, "custom.db");
     seedDeclaration(declarationsDbPath);
-    await expect(run({ declarationsDbPath })).resolves.toEqual({
+    await expect(run({ declarationsDbPath })).resolves.toMatchObject({
       verdict: "pass",
       checked: 0,
+      store: "legacy",
     });
     expect(existsSync(join(root, "pdpp-declarations.db"))).toBe(false);
     expectClosed();
@@ -458,7 +469,11 @@ describe("offline declaration witness over the real SQLite store", () => {
       ]);
       const before = paths.map((path) => readFileSync(path));
       opened.length = 0;
-      await expect(run()).resolves.toEqual({ verdict: "pass", checked: 2 });
+      await expect(run()).resolves.toMatchObject({
+        verdict: "pass",
+        checked: 2,
+        store: "legacy",
+      });
       expect(opened).toHaveLength(2);
       expectClosed();
       expect(paths.map((path) => readFileSync(path))).toEqual(before);
@@ -509,17 +524,20 @@ describe("offline declaration witness over the real SQLite store", () => {
     );
     db.close();
     opened.length = 0;
-    await expect(run()).resolves.toEqual({ verdict: "pass", checked: 7 });
+    await expect(run()).resolves.toMatchObject({
+      verdict: "pass",
+      checked: 7,
+      store: "legacy",
+    });
     expectClosed();
   });
 
   it("adds checked rows across all live connections", async () => {
     seed(7, -1, true);
     seedDeclaration();
-    await expect(run({ nextSchema: { type: "object" } })).resolves.toEqual({
-      verdict: "pass",
-      checked: 8,
-    });
+    await expect(
+      run({ nextSchema: { type: "object" } }),
+    ).resolves.toMatchObject({ verdict: "pass", checked: 8, store: "legacy" });
     expectClosed();
   });
 
@@ -534,9 +552,10 @@ describe("offline declaration witness over the real SQLite store", () => {
       sourceKey: undefined,
       sourceId: "https://example.test/source",
     };
-    await expect(run(options)).resolves.toEqual({
+    await expect(run(options)).resolves.toMatchObject({
       verdict: "pass",
       checked: 0,
+      store: "legacy",
     });
     await expect(
       run({ ...options, nextSchema: { type: "INVALID_TYPE" } }),
@@ -544,9 +563,10 @@ describe("offline declaration witness over the real SQLite store", () => {
     await expect(run({ ...options, stream: "typo" })).rejects.toMatchObject({
       code: "missing_stream",
     });
-    await expect(run({ ...options, budgetMs: 0 })).resolves.toEqual({
+    await expect(run({ ...options, budgetMs: 0 })).resolves.toMatchObject({
       verdict: "partial",
       checked: 0,
+      store: "legacy",
     });
     expectClosed();
   });
@@ -554,9 +574,10 @@ describe("offline declaration witness over the real SQLite store", () => {
   it("returns partial for zero budget before walking any declared rows", async () => {
     seed(7);
     seedDeclaration();
-    await expect(run({ budgetMs: 0 })).resolves.toEqual({
+    await expect(run({ budgetMs: 0 })).resolves.toMatchObject({
       verdict: "partial",
       checked: 0,
+      store: "legacy",
     });
     expectClosed();
   });
@@ -578,9 +599,10 @@ describe("offline declaration witness over the real SQLite store", () => {
     seedDeclaration();
     let tick = 0;
     vi.spyOn(performance, "now").mockImplementation(() => tick++);
-    await expect(run({ budgetMs: 4 })).resolves.toEqual({
+    await expect(run({ budgetMs: 4 })).resolves.toMatchObject({
       verdict: "partial",
       checked: 1,
+      store: "legacy",
     });
     expectClosed();
   });
@@ -610,7 +632,11 @@ describe("offline declaration witness over the real SQLite store", () => {
     const persistent = paths.flatMap((path) => [path, path + "-wal"]);
     const before = persistent.map((path) => readFileSync(path));
     opened.length = 0;
-    await expect(run()).resolves.toEqual({ verdict: "pass", checked: 2 });
+    await expect(run()).resolves.toMatchObject({
+      verdict: "pass",
+      checked: 2,
+      store: "legacy",
+    });
     expectClosed();
     expect(persistent.map((path) => readFileSync(path))).toEqual(before);
     // SHM is intentionally not byte-compared: SQLite may initialize reader marks.
@@ -623,7 +649,11 @@ describe("offline declaration witness over the real SQLite store", () => {
     vi.spyOn(performance, "now").mockImplementation(() => tick++);
     await expect(
       run({ budgetMs: 3, nextSchema: { type: "object" } }),
-    ).resolves.toEqual({ verdict: "partial", checked: 1 });
+    ).resolves.toMatchObject({
+      verdict: "partial",
+      checked: 1,
+      store: "legacy",
+    });
     expectClosed();
   });
 
@@ -640,7 +670,11 @@ describe("offline declaration witness over the real SQLite store", () => {
     expect(opened.every((db) => !db.open)).toBe(true);
     const before = paths.map((path) => readFileSync(path));
     opened.length = 0;
-    await expect(run()).resolves.toEqual({ verdict: "pass", checked: 2 });
+    await expect(run()).resolves.toMatchObject({
+      verdict: "pass",
+      checked: 2,
+      store: "legacy",
+    });
     expectClosed();
     expect(paths.map((path) => readFileSync(path))).toEqual(before);
     // Read-only SQLite may create WAL/SHM sidecars. Their existence and SHM
@@ -649,7 +683,11 @@ describe("offline declaration witness over the real SQLite store", () => {
       if (existsSync(path + "-wal"))
         expect(readFileSync(path + "-wal").length).toBe(0);
     }
-    await expect(run()).resolves.toEqual({ verdict: "pass", checked: 2 });
+    await expect(run()).resolves.toMatchObject({
+      verdict: "pass",
+      checked: 2,
+      store: "legacy",
+    });
     expectClosed();
   });
 
@@ -659,6 +697,12 @@ describe("offline declaration witness over the real SQLite store", () => {
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "pdpp-offline-witness-"));
     dbPath = join(root, "records.sqlite");
+    // An owner switched Off: the server reads this PDPP records database.
+    mkdirSync(join(root, "account-mode"));
+    writeFileSync(
+      join(root, "account-mode", `${owner}.json`),
+      JSON.stringify({ answer: "off", generation: 0, receivedAt: 0 }),
+    );
     opened.length = 0;
     faults.open = "";
     faults.read = "";
@@ -730,6 +774,7 @@ describe("offline declaration witness over the real SQLite store", () => {
   ) =>
     runDeclarationWitness({
       dbPath,
+      owner,
       sourceKey,
       stream,
       nextSchema,
@@ -846,7 +891,9 @@ describe("offline declaration witness over the real SQLite store", () => {
   });
 
   it("treats a directory path as store_unreadable", async () => {
-    await expect(run({ dbPath: root })).rejects.toMatchObject({
+    const directory = join(root, "index.db");
+    mkdirSync(directory);
+    await expect(run({ dbPath: directory })).rejects.toMatchObject({
       code: "store_unreadable",
     });
     expect(opened).toHaveLength(0);

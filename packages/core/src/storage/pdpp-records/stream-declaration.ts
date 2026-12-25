@@ -1,3 +1,4 @@
+import type { LanguageMap } from "../../pdpp/language.js";
 import type { StreamSemantics } from "./types.js";
 
 /**
@@ -13,7 +14,12 @@ export interface StreamDeclaration {
   name: string;
   semantics: StreamSemantics;
   primaryKey: string[];
-  cursorField: string;
+  /**
+   * The declared §5 `cursor_field`, absent when the stream declares none.
+   * Reported in owner stream metadata (spec-core §8; RS item 14). The record
+   * stores keep their own internal orders and never read this.
+   */
+  cursorField?: string;
   /** Fields declared as consent_time_field candidates for time_constraint enforcement. */
   consentTimeField?: string;
   /** Always included in a sparse `fields` projection, even if not requested. */
@@ -48,6 +54,19 @@ export interface StreamDeclaration {
    * supports so a client knows which selections are even expressible.
    */
   selection?: Record<string, unknown>;
+  /**
+   * The stream's declared query capabilities (§5), e.g. range filters.
+   * §8 owner metadata reports them as declared.
+   */
+  query?: Record<string, unknown>;
+  /** The stream's declared relationships (§5), reported in owner metadata. */
+  relationships?: unknown[];
+  /**
+   * The retained declaration's stream-local views, and any applicable legacy
+   * source-wide ones. Owner metadata reports them and owner reads accept
+   * `view=<id>` (spec-core §8; RS item 14).
+   */
+  views?: { id: string; label?: string | LanguageMap; fields: string[] }[];
 }
 
 /**

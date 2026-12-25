@@ -58,7 +58,9 @@ function safeText(value: unknown, limit: number): string | null {
 }
 function time(value: unknown): string | null {
   const text = string(value);
-  return text && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(text)
+  return text &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(text) &&
+    Number.isFinite(Date.parse(text))
     ? text
     : null;
 }

@@ -1,3 +1,4 @@
+import { createOwnerKeyring } from "@opendatalabs/personal-server-ts-core/keys";
 import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 /**
  * A switched owner's stream pages through the PDPP records route on a REAL
@@ -81,7 +82,11 @@ async function boot() {
       manifest_sha256: createHash("sha256").update(manifest(key)).digest("hex"),
     });
   }
-  const remote = await remoteFixture(createStreamSyncKeyPorts(signature));
+  const remote = await remoteFixture(
+    createStreamSyncKeyPorts(
+      createOwnerKeyring({ legacySignature: signature }),
+    ),
+  );
   await remote.head("items", ITEMS, { f: 1 });
   const context = await createServer(
     ServerConfigSchema.parse({
@@ -134,7 +139,7 @@ describe("PDPP records on a switched Node server", () => {
       const response = await read(
         context,
         scoped,
-        `?limit=2${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
+        `?limit=2&order=asc${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
       );
       expect(response.status, await response.clone().text()).toBe(200);
       const body = await response.json();

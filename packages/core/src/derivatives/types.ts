@@ -64,6 +64,11 @@ export interface QuestionRegistration {
   derivedCollectedAt: string | null;
 }
 
+/** The store assigns a new identity each time a question is inserted. */
+export interface StoredQuestionRegistration extends QuestionRegistration {
+  generation: string;
+}
+
 export type QuestionRegistrationPatch = Partial<
   Pick<
     QuestionRegistration,
@@ -89,14 +94,15 @@ export interface QuestionStoreListFilter {
  * sqlite (server), a state-store backed map (PS-Lite), in-memory (tests).
  */
 export interface QuestionStore {
-  list(filter?: QuestionStoreListFilter): Promise<QuestionRegistration[]>;
-  get(questionId: string): Promise<QuestionRegistration | null>;
+  list(filter?: QuestionStoreListFilter): Promise<StoredQuestionRegistration[]>;
+  get(questionId: string): Promise<StoredQuestionRegistration | null>;
   insert(registration: QuestionRegistration): Promise<void>;
-  /** Returns the updated row, or null when the id is unknown. */
+  /** Returns null when the question is gone or its generation no longer matches. */
   update(
     questionId: string,
     patch: QuestionRegistrationPatch,
-  ): Promise<QuestionRegistration | null>;
+    expectedGeneration?: string,
+  ): Promise<StoredQuestionRegistration | null>;
   delete(questionId: string): Promise<boolean>;
 }
 

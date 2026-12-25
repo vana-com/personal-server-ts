@@ -1,0 +1,9 @@
+/maker/
+/release/*
+!/release/keeper.json
+!/release/settings.json
+!/release/dev/
+/release/dev/*
+!/release/dev/keeper.json
+!/release/dev/settings.json
+!/release/dev/release.files

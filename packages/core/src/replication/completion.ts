@@ -67,6 +67,7 @@ export function selectStreamCompletion(
   let identity: string | undefined;
   let winner: (typeof operations)[number] | undefined;
   const byId = new Map<string, string>();
+  let conflictingVariant = false;
   for (const operation of operations) {
     replicaOperationSchema.parse(operation);
     const key = canonicalJson([
@@ -86,10 +87,13 @@ export function selectStreamCompletion(
       operation.revision.operationId,
     ]);
     const encoded = canonicalJson(operation);
-    if (byId.has(id) && byId.get(id) !== encoded) return null;
+    if (byId.has(id) && byId.get(id) !== encoded) conflictingVariant = true;
     byId.set(id, encoded);
     if (!winner || compareRevisions(operation.revision, winner.revision) > 0)
       winner = operation;
   }
-  return winner?.kind === "stream-complete" ? winner : null;
+  // Mixed stream identity always rejects, even if a conflict was seen first.
+  return !conflictingVariant && winner?.kind === "stream-complete"
+    ? winner
+    : null;
 }

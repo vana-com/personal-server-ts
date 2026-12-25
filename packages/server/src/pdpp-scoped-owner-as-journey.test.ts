@@ -168,7 +168,7 @@ async function authorizeOura(token: string): Promise<string> {
           source: { id: OURA },
           purpose_code: "https://pdpp.dev/purpose/personalization",
           access_mode: "continuous",
-          streams: [{ name: "sleep" }],
+          streams: [{ name: "sleep", fields: ["*"] }],
         },
       ],
     }),
@@ -195,7 +195,7 @@ async function authorizeClaude(token: string): Promise<string> {
           source: { id: CLAUDE },
           purpose_code: "https://pdpp.dev/purpose/personalization",
           access_mode: "continuous",
-          streams: [{ name: "profile" }],
+          streams: [{ name: "profile", fields: ["*"] }],
         },
       ],
     }),
@@ -337,7 +337,7 @@ describe("scoped owner tokens in the AS consent path", () => {
             source: { id: OURA },
             purpose_code: "https://pdpp.dev/purpose/personalization",
             access_mode: "continuous",
-            streams: [{ name: "sleep" }],
+            streams: [{ name: "sleep", fields: ["*"] }],
           },
         ],
       }),
@@ -531,7 +531,10 @@ describe("scoped owner tokens in the AS consent path", () => {
         authorization: `Bearer ${ouraToken}`,
         "content-type": "application/x-www-form-urlencoded",
       },
-      body: new URLSearchParams({ grant_id: grantId }).toString(),
+      body: new URLSearchParams({
+        grant_id: grantId,
+        disposition: "keep",
+      }).toString(),
     });
     expect(revoked.status).toBe(200);
   });
@@ -587,7 +590,7 @@ describe("scoped owner tokens in the AS consent path", () => {
             source: { id: OURA },
             purpose_code: "https://pdpp.dev/purpose/personalization",
             access_mode: "continuous",
-            streams: [{ name: "sleep" }],
+            streams: [{ name: "sleep", fields: ["*"] }],
           },
         ],
       }),
@@ -611,7 +614,7 @@ describe("scoped owner tokens in the AS consent path", () => {
             source: { id: OURA },
             purpose_code: "https://pdpp.dev/purpose/personalization",
             access_mode: "continuous",
-            streams: [{ name: "sleep" }],
+            streams: [{ name: "sleep", fields: ["*"] }],
           },
         ],
       }),
@@ -672,7 +675,10 @@ describe("scoped owner tokens in the AS consent path", () => {
         authorization: `Bearer ${legacyToken}`,
         "content-type": "application/x-www-form-urlencoded",
       },
-      body: new URLSearchParams({ grant_id: "grant-never-reached" }).toString(),
+      body: new URLSearchParams({
+        grant_id: "grant-never-reached",
+        disposition: "keep",
+      }).toString(),
     });
     expect(revoked.status).toBe(404);
     expect(await json(revoked)).toMatchObject({
@@ -681,7 +687,7 @@ describe("scoped owner tokens in the AS consent path", () => {
     });
   });
 
-  it("keeps deleted-connection grants listed and revocable while each read returns 404", async () => {
+  it("keeps deleted-connection grants listed and revocable while each client read returns 403 grant_invalid", async () => {
     const owner = await ownerToken(OURA);
     await ingestOuraSleep(owner);
     const { accessToken, grantId } = await issueOuraGrant(owner);
@@ -694,16 +700,17 @@ describe("scoped owner tokens in the AS consent path", () => {
 
     for (const path of [
       "/v1/streams/sleep/records",
-      "/v1/streams/sleep/records?changes_since=0",
+      "/v1/streams/sleep/records?changes_since=beginning",
       "/v1/streams/sleep/records/sleep-1",
-      "/v1/blobs/sha256:missing",
+      "/v1/blobs/sha256:missing?instance_id=x",
     ]) {
       const response = await ctx!.app.request(path, {
         headers: { authorization: `Bearer ${accessToken}` },
       });
-      expect(response.status, path).toBe(404);
+      // Core 2014: a handle that names no stored instance is 403 grant_invalid.
+      expect(response.status, path).toBe(403);
       expect(await json(response), path).toMatchObject({
-        error: { code: "instance_unavailable" },
+        error: { code: "grant_invalid" },
       });
     }
 
@@ -720,9 +727,31 @@ describe("scoped owner tokens in the AS consent path", () => {
         authorization: `Bearer ${owner}`,
         "content-type": "application/x-www-form-urlencoded",
       },
-      body: new URLSearchParams({ grant_id: grantId }).toString(),
+      body: new URLSearchParams({
+        grant_id: grantId,
+        disposition: "keep",
+      }).toString(),
     });
     expect(revoked.status).toBe(200);
+  });
+
+  it("keeps the owner's answer for a read of an ended connection", async () => {
+    const owner = await ownerToken(OURA);
+    await ingestOuraSleep(owner);
+
+    const deleted = await ctx!.app.request(
+      `/pdpp/connections/${encodeURIComponent(instance(OURA))}`,
+      { method: "DELETE", headers: { authorization: `Bearer ${owner}` } },
+    );
+    expect(deleted.status).toBe(200);
+
+    const response = await ctx!.app.request("/v1/streams/sleep/records", {
+      headers: { authorization: `Bearer ${owner}` },
+    });
+    expect(response.status).toBe(403);
+    expect(await json(response)).toMatchObject({
+      error: { code: "grant_stream_not_allowed" },
+    });
   });
 
   it("asks for an account when two connections exist and grants only the chosen account", async () => {
@@ -822,11 +851,11 @@ describe("scoped owner tokens in the AS consent path", () => {
     expect(beforeDelete.body.data).toEqual({ id: "sleep-1", score: 44 });
 
     const baselineA = await ctx!.app.request(
-      "/v1/streams/sleep/records?changes_since=",
+      "/v1/streams/sleep/records?changes_since=beginning",
       { headers: { authorization: `Bearer ${grantA.accessToken}` } },
     );
     const baselineB = await ctx!.app.request(
-      "/v1/streams/sleep/records?changes_since=",
+      "/v1/streams/sleep/records?changes_since=beginning",
       { headers: { authorization: `Bearer ${grantB.accessToken}` } },
     );
     expect(baselineA.status).toBe(200);

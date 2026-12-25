@@ -26,10 +26,12 @@
  *      excuse approving something other than what they reviewed.
  */
 
-import { randomBytes } from "node:crypto";
+import { grantEndAllowsIssuing } from "./grant-end.js";
+import { randomHex } from "./crypto.js";
 import {
   buildConsentReview,
   type ConsentReviewModel,
+  type DisplayValueShown,
   type ExistingGrant,
   type RequesterIdentity,
 } from "./review.js";
@@ -41,11 +43,12 @@ import {
   type InstanceInventory,
   type OwnerChoices,
 } from "./resolve.js";
-import type { PdppAuthStore } from "./store.js";
+import type { AuthorizationAttemptLink, PdppAuthStore } from "./auth-state.js";
 import type { PdppTokenService } from "./tokens.js";
 import { resolveCommitments } from "./commitments.js";
 import {
   PDPP_DATA_ACCESS_TYPE_CANDIDATE,
+  isSupportedPersistedGrant,
   type DeclarationSnapshot,
   type Grant,
   type OwnerConditions,
@@ -62,6 +65,8 @@ export interface AuthorizationSession {
   session_id: string;
   /** The subject this session belongs to. An approval must authenticate as this. */
   subject_id: string;
+  /** Private, immutable Personal Server ingress commitment. Not part of the review envelope. */
+  authorization_attempt?: AuthorizationAttemptLink;
   request: SelectionRequest;
   snapshot: DeclarationSnapshot;
   requester: RequesterIdentity;
@@ -77,6 +82,25 @@ export interface AuthorizationSession {
   stream_descriptions?: Record<string, string>;
   /** The owner's optional reason for denying. Never sent to the client. */
   denial_reason?: string;
+  /**
+   * The parseable `ui_locales` tags of the authorization request, in request
+   * order (spec-core L1073, L1079). Drives the display-language choice the
+   * review binds (AS item 34). Never part of the grant.
+   */
+  language_priority?: string[];
+  /** Exact stream text from successful owner review responses; never used to authorize data. */
+  reviewed_stream_display_values?: DisplayValueShown[];
+  /**
+   * Set when an owner-dependent check failed when the request arrived:
+   * private declaration acceptance, declaration-dependent validation, or the
+   * owner token's instance scope (spec-core L1220-L1222). The session still
+   * opens, with the same response a valid request gets, so the client cannot
+   * tell the two apart (L1238). Review and approval then refuse with
+   * `selection_refused` and this owner-only explanation; the client sees only
+   * the `access_denied` an owner's decline produces (L1230). Never sent to
+   * the client.
+   */
+  ineligible?: { message: string };
 }
 
 export type ApprovalFailureCode =
@@ -110,6 +134,8 @@ export type ApprovalFailureCode =
 export interface ApprovalFailure {
   code: ApprovalFailureCode;
   message: string;
+  /** Only the final approval path may return this terminal refusal. */
+  terminalRefusal?: "required_minimum_unmet";
 }
 
 export type ApprovalResult =
@@ -125,10 +151,22 @@ export type ApprovalResult =
 export class AuthorizationSessionStore {
   private readonly sessions = new Map<string, AuthorizationSession>();
 
+  constructor(snapshot: readonly AuthorizationSession[] = []) {
+    for (const session of snapshot)
+      this.sessions.set(session.session_id, session);
+  }
+
+  snapshot(now: Date): AuthorizationSession[] {
+    return [...this.sessions.values()].filter(
+      (session) => Date.parse(session.expires_at) > now.getTime(),
+    );
+  }
+
   create(input: {
     subjectId: string;
     request: SelectionRequest;
     snapshot: DeclarationSnapshot;
+    authorizationAttempt?: AuthorizationAttemptLink;
     requester: RequesterIdentity;
     redirectUri: string;
     stateParam?: string;
@@ -136,17 +174,21 @@ export class AuthorizationSessionStore {
     codeChallengeMethod?: string;
     grantExpiresAt?: string;
     streamDescriptions?: Record<string, string>;
+    languagePriority?: string[];
+    ineligible?: { message: string };
     now?: Date;
   }): AuthorizationSession {
     const now = input.now ?? new Date();
     const session: AuthorizationSession = {
-      session_id: `as_${randomBytes(16).toString("hex")}`,
+      session_id: `as_${randomHex(16)}`,
       subject_id: input.subjectId,
       request: input.request,
       snapshot: input.snapshot,
       requester: input.requester,
       redirect_uri: input.redirectUri,
-      ...(input.stateParam && { state_param: input.stateParam }),
+      ...(typeof input.stateParam === "string" && {
+        state_param: input.stateParam,
+      }),
       ...(input.codeChallenge && { code_challenge: input.codeChallenge }),
       ...(input.codeChallengeMethod && {
         code_challenge_method: input.codeChallengeMethod,
@@ -155,10 +197,20 @@ export class AuthorizationSessionStore {
         now.getTime() + REVIEW_SESSION_TTL_SECONDS * 1000,
       ).toISOString(),
       status: "pending",
-      ...(input.grantExpiresAt && { grant_expires_at: input.grantExpiresAt }),
+      ...(input.grantExpiresAt !== undefined && {
+        grant_expires_at: input.grantExpiresAt,
+      }),
       ...(input.streamDescriptions && {
         stream_descriptions: input.streamDescriptions,
       }),
+      ...(input.languagePriority &&
+        input.languagePriority.length > 0 && {
+          language_priority: input.languagePriority,
+        }),
+      ...(input.authorizationAttempt && {
+        authorization_attempt: input.authorizationAttempt,
+      }),
+      ...(input.ineligible && { ineligible: input.ineligible }),
     };
     this.sessions.set(session.session_id, session);
     return session;
@@ -171,6 +223,18 @@ export class AuthorizationSessionStore {
   setStatus(sessionId: string, status: SessionState): void {
     const session = this.sessions.get(sessionId);
     if (session) session.status = status;
+  }
+
+  /**
+   * Replace the end date a pending session will issue. Used when the owner
+   * opens a review after the date fixed at `/authorize` has already passed:
+   * the review then shows, and the approval then issues, a fresh date.
+   */
+  setGrantExpiry(sessionId: string, grantExpiresAt: string | undefined): void {
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    if (grantExpiresAt !== undefined) session.grant_expires_at = grantExpiresAt;
+    else delete session.grant_expires_at;
   }
 
   /**
@@ -367,6 +431,8 @@ function existingActiveGrantsForClient(
     .filter((stored) => stored.clientId === clientId)
     .filter(
       (stored) =>
+        // A pre-lock grant is not an existing grant: it needs fresh consent.
+        isSupportedPersistedGrant(stored.grant) &&
         store.grantStatus(stored, now) === "active" &&
         !(stored.grant.access_mode === "single_use" && stored.consumedAt),
     )
@@ -455,6 +521,19 @@ export function fetchReview(input: {
     };
   }
 
+  // spec-core L1228: an owner-dependent failure is explained to the
+  // authenticated owner only; the only thing the client ever sees is the
+  // `access_denied` the owner's decline produces (deny route).
+  if (session.ineligible) {
+    return {
+      ok: false,
+      failure: {
+        code: "selection_refused",
+        message: session.ineligible.message,
+      },
+    };
+  }
+
   if (
     requestsFanIn(
       session.request,
@@ -514,7 +593,8 @@ export function fetchReview(input: {
     const refused =
       resolution.failure.code === "minimum_not_met" ||
       resolution.failure.code === "required_stream_declined" ||
-      resolution.failure.code === "no_streams_approved";
+      resolution.failure.code === "no_streams_approved" ||
+      resolution.failure.code === "required_stream_ineligible";
     return {
       ok: false,
       failure: {
@@ -563,6 +643,7 @@ export function fetchReview(input: {
     requester: session.requester,
     expiresAt: session.grant_expires_at,
     streamDescriptions: session.stream_descriptions,
+    languagePriority: session.language_priority,
     existingGrants: input.store
       ? existingActiveGrantsForClient(
           input.store,
@@ -573,6 +654,20 @@ export function fetchReview(input: {
         )
       : undefined,
   });
+
+  // Draft selections can include a stream that the owner drops later. Keep the
+  // text actually returned under this authenticated session, not a re-resolution
+  // with default choices. Display IDs are stable in the locked snapshot.
+  const shown = review.display_values?.filter(({ id }) =>
+    id.startsWith("streams["),
+  );
+  if (shown?.length) {
+    const values = new Map<string, DisplayValueShown>(
+      session.reviewed_stream_display_values?.map((row) => [row.id, row]) ?? [],
+    );
+    for (const row of shown) values.set(row.id, { ...row });
+    session.reviewed_stream_display_values = [...values.values()];
+  }
 
   return {
     ok: true,
@@ -654,6 +749,41 @@ export function approveAuthorization(input: {
     };
   }
 
+  // The end date was fixed when the app asked, and the review may have sat
+  // open past it (a short configured lifetime). Approving would issue access
+  // that has already ended, so this is staleness: the owner re-fetches the
+  // review, which then carries a fresh end date.
+  // The same threshold as the token mint (MIN_ACCESS_REMAINING_MS): access
+  // the mint would refuse is not approved. An end that is present but not a
+  // valid instant (a restored or damaged session) is refused too, never read
+  // as "no end".
+  if (
+    session.grant_expires_at !== undefined &&
+    !grantEndAllowsIssuing(session.grant_expires_at, now.getTime())
+  ) {
+    return {
+      ok: false,
+      failure: {
+        code: "stale_review",
+        message:
+          "the access period shown on this review has already ended; review again",
+      },
+    };
+  }
+
+  // spec-core L1228: an owner-dependent failure is explained to the
+  // authenticated owner only; the only thing the client ever sees is the
+  // `access_denied` the owner's decline produces (deny route).
+  if (session.ineligible) {
+    return {
+      ok: false,
+      failure: {
+        code: "selection_refused",
+        message: session.ineligible.message,
+      },
+    };
+  }
+
   if (
     requestsFanIn(
       session.request,
@@ -691,9 +821,11 @@ export function approveAuthorization(input: {
     standingTerms: input.standingTerms,
     requester: session.requester,
     approvedReviewDigest: input.reviewDigest,
+    previousReviewDisplayValues: session.reviewed_stream_display_values ?? [],
     explicitAiTrainingConsent: input.explicitAiTrainingConsent,
     expiresAt: session.grant_expires_at,
     streamDescriptions: session.stream_descriptions,
+    languagePriority: session.language_priority,
     now,
   });
 
@@ -725,7 +857,16 @@ export function approveAuthorization(input: {
             : issuance.failure.code === "recipient_terms_unsupported"
               ? "recipient_terms_unsupported"
               : "invalid_request";
-    return { ok: false, failure: { code, message: issuance.failure.message } };
+    return {
+      ok: false,
+      failure: {
+        code,
+        message: issuance.failure.message,
+        ...(issuance.failure.terminalRefusal && {
+          terminalRefusal: issuance.failure.terminalRefusal,
+        }),
+      },
+    };
   }
 
   return {

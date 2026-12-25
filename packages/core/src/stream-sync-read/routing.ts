@@ -6,7 +6,10 @@
  * `isReplicaScope` is routed.
  */
 
-import { parseScope } from "@opendatalabs/personal-server-ts-stream-sync";
+import {
+  parseScope,
+  SCOPE_PREFIX,
+} from "@opendatalabs/personal-server-ts-stream-sync";
 
 /**
  * True for a physical stream-sync name, and for any other name with `~`: no
@@ -16,18 +19,58 @@ export function isPhysicalScope(name: string): boolean {
   return name.includes("~") || parseScope(name) !== null;
 }
 
-/**
- * A logical stream-sync read name: `pdpp.<c>.<s>`. `c` is the connector key
- * and may hold any character but `.` and `~` (a hyphen, for one); the SDK scope
- * rule (lowercase category) does not apply to it.
- */
+declare const sourceKeyBrand: unique symbol;
+declare const connectorKeyBrand: unique symbol;
+
+export type SourceKey = string & { readonly [sourceKeyBrand]: true };
+export type ConnectorKey = string & { readonly [connectorKeyBrand]: true };
+
+const KEY = /^[^.~\\/\s\p{Cc}]+$/u;
 const LOGICAL_STREAM_SCOPE = /^pdpp\.([^.~]+)\.([^~]+)$/;
+
+export function connectorKey(
+  name: string & { readonly [sourceKeyBrand]?: never },
+): ConnectorKey | null {
+  return KEY.test(name) ? (name as ConnectorKey) : null;
+}
+
+/** Public source IDs are registry URIs such as https://registry.pdpp.dev/sources/example. */
+export function sourceKeyFromId(id: string): SourceKey | null {
+  let url: URL;
+  try {
+    url = new URL(id);
+  } catch {
+    return null;
+  }
+  const key = /^\/sources\/([^/]+)$/.exec(url.pathname)?.[1];
+  return url.origin === "https://registry.pdpp.dev" && key && KEY.test(key)
+    ? (key as SourceKey)
+    : null;
+}
+
+function streamReadName(key: SourceKey | ConnectorKey, stream: string): string {
+  return `${SCOPE_PREFIX}${key}.${stream}`;
+}
+
+export const connectorStreamReadName = (
+  key: ConnectorKey,
+  stream: string,
+): string => streamReadName(key, stream);
+export const sourceStreamReadName = (key: SourceKey, stream: string): string =>
+  streamReadName(key, stream);
+
+/** Decode an old connector-key read name at the compatibility boundary. */
+export function legacyConnectorOfReadName(name: string): ConnectorKey | null {
+  const wireKey = LOGICAL_STREAM_SCOPE.exec(name)?.[1];
+  return wireKey === undefined ? null : connectorKey(wireKey);
+}
 
 export function logicalStreamScopeParts(
   name: string,
-): { connector: string; stream: string } | null {
+): { source: SourceKey; stream: string } | null {
+  if (/[\\/\s\p{Cc}]/u.test(name)) return null;
   const match = LOGICAL_STREAM_SCOPE.exec(name);
-  return match ? { connector: match[1]!, stream: match[2]! } : null;
+  return match ? { source: match[1]! as SourceKey, stream: match[2]! } : null;
 }
 
 /**
@@ -46,7 +89,9 @@ export function streamReadScope(name: string): string | null {
   const parsed = parseScope(name);
   if (parsed) {
     if (parsed.kind !== "stream" || parsed.ns !== "") return null;
-    const logical = `pdpp.${parsed.connector}.${parsed.stream}`;
+    const key = connectorKey(parsed.connector);
+    if (key === null) return null;
+    const logical = connectorStreamReadName(key, parsed.stream);
     return LOGICAL_STREAM_SCOPE.test(logical) ? logical : null;
   }
   return LOGICAL_STREAM_SCOPE.test(name) ? name : null;

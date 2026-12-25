@@ -19,9 +19,13 @@ const recordQuery = {
   },
 } as unknown as RecordQuery;
 
-function app(token: Partial<PdppTokenContext>) {
+function app(
+  token: Partial<PdppTokenContext>,
+  refreshHeldSources?: () => Promise<void>,
+) {
   listed.length = 0;
   return pdppRecordsRoutes({
+    refreshHeldSources,
     store: createMemoryRecordStore(),
     auth: createFixtureAuthorizationService({
       owner: { active: true, tokenKind: "owner", subjectId: "sub_1", ...token },
@@ -94,5 +98,45 @@ describe("source on GET /streams/:stream/records", () => {
   it("refuses a source on a client read", async () => {
     const res = await get(app({}), "?source=a", "client");
     expect(res.status).toBe(400);
+  });
+
+  describe("re-reading the owner's held sources", () => {
+    const spy = () => {
+      const calls: string[] = [];
+      return {
+        calls,
+        refresh: async () => {
+          calls.push("refresh");
+        },
+      };
+    };
+
+    it("does so for an authenticated owner read", async () => {
+      const { calls, refresh } = spy();
+      expect((await get(app({}, refresh), "?source=b")).status).toBe(200);
+      expect(calls).toEqual(["refresh"]);
+    });
+
+    it("does not for a request with no or an unknown bearer", async () => {
+      const { calls, refresh } = spy();
+      const a = app({}, refresh);
+      expect((await a.request("/streams/items/records?source=b")).status).toBe(
+        401,
+      );
+      expect((await get(a, "?source=b", "nobody")).status).toBe(401);
+      expect(calls).toEqual([]);
+    });
+
+    it("does not for a client token", async () => {
+      const { calls, refresh } = spy();
+      await get(app({}, refresh), "", "client");
+      expect(calls).toEqual([]);
+    });
+
+    it("does not for an owner token of another subject", async () => {
+      const { calls, refresh } = spy();
+      await get(app({ subjectId: "sub_other" }, refresh), "?source=b");
+      expect(calls).toEqual([]);
+    });
   });
 });

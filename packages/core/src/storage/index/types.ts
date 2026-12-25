@@ -63,3 +63,7 @@ export interface ScopeSummary {
   /** Size in bytes of the latest local version. */
   sizeBytes?: number;
 }
+export type LegacyPrecondition =
+  | { kind: "none" }
+  | { kind: "match"; version: number }
+  | { kind: "slot-empty" };

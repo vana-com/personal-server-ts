@@ -8,12 +8,12 @@
     },
     {
       "path": "/.well-known/oauth-authorization-server/pdpp/v1",
-      "hosts": ["server"],
+      "hosts": ["lite", "server"],
       "methods": ["GET"]
     },
     {
       "path": "/.well-known/oauth-protected-resource",
-      "hosts": ["server"],
+      "hosts": ["lite", "server"],
       "methods": ["GET"]
     },
     {
@@ -40,29 +40,6 @@
       "path": "/auth/device/token",
       "hosts": ["lite", "server"],
       "methods": ["DELETE", "POST"]
-    },
-    {
-      "path": "/enclave/v1/fleet",
-      "hosts": ["server"]
-    },
-    {
-      "path": "/enclave/v1/fleet/readiness",
-      "hosts": ["server"],
-      "methods": ["POST"]
-    },
-    {
-      "path": "/enclave/v1/jobs",
-      "hosts": ["server"]
-    },
-    {
-      "path": "/enclave/v1/jobs/execute",
-      "hosts": ["server"],
-      "methods": ["POST"]
-    },
-    {
-      "path": "/enclave/v1/mcp",
-      "hosts": ["server"],
-      "methods": ["POST"]
     },
     {
       "path": "/health",
@@ -129,18 +106,38 @@
       "methods": ["GET"]
     },
     {
+      "path": "/pdpp/operator/lookup-trace",
+      "hosts": ["server"],
+      "methods": ["GET"]
+    },
+    {
+      "path": "/pdpp/security-endings",
+      "hosts": ["server"],
+      "methods": ["POST"]
+    },
+    {
       "path": "/pdpp/v1",
-      "hosts": ["server"]
+      "hosts": ["lite", "server"]
     },
     {
       "path": "/pdpp/v1/.well-known/oauth-authorization-server",
-      "hosts": ["server"],
+      "hosts": ["lite", "server"],
       "methods": ["GET"]
     },
     {
       "path": "/pdpp/v1/authorize",
       "hosts": ["server"],
       "methods": ["GET", "POST"]
+    },
+    {
+      "path": "/pdpp/v1/erasure-receipt",
+      "hosts": ["server"],
+      "methods": ["POST"]
+    },
+    {
+      "path": "/pdpp/v1/grant-lifecycle",
+      "hosts": ["server"],
+      "methods": ["POST"]
     },
     {
       "path": "/pdpp/v1/grants",
@@ -151,6 +148,66 @@
       "path": "/pdpp/v1/introspect",
       "hosts": ["server"],
       "methods": ["POST"]
+    },
+    {
+      "path": "/pdpp/v1/lifecycle",
+      "hosts": ["server"],
+      "methods": ["POST"]
+    },
+    {
+      "path": "/pdpp/v1/owner/declarations",
+      "hosts": ["server"],
+      "methods": ["GET"]
+    },
+    {
+      "path": "/pdpp/v1/owner/decommission",
+      "hosts": ["server"],
+      "methods": ["GET"]
+    },
+    {
+      "path": "/pdpp/v1/owner/decommission/confirm",
+      "hosts": ["server"],
+      "methods": ["POST"]
+    },
+    {
+      "path": "/pdpp/v1/owner/grants/affected",
+      "hosts": ["server"],
+      "methods": ["GET"]
+    },
+    {
+      "path": "/pdpp/v1/owner/grants/consent",
+      "hosts": ["server"],
+      "methods": ["GET"]
+    },
+    {
+      "path": "/pdpp/v1/owner/grants/end",
+      "hosts": ["server"],
+      "methods": ["POST"]
+    },
+    {
+      "path": "/pdpp/v1/owner/grants/erasure",
+      "hosts": ["server"],
+      "methods": ["POST"]
+    },
+    {
+      "path": "/pdpp/v1/owner/lifecycle/disable-tokens",
+      "hosts": ["server"],
+      "methods": ["POST"]
+    },
+    {
+      "path": "/pdpp/v1/owner/lifecycle/history",
+      "hosts": ["server"],
+      "methods": ["GET"]
+    },
+    {
+      "path": "/pdpp/v1/owner/lifecycle/reestablish",
+      "hosts": ["server"],
+      "methods": ["POST"]
+    },
+    {
+      "path": "/pdpp/v1/owner/sources",
+      "hosts": ["server"],
+      "methods": ["GET"]
     },
     {
       "path": "/pdpp/v1/owner/token",
@@ -164,6 +221,11 @@
     },
     {
       "path": "/pdpp/v1/token",
+      "hosts": ["server"],
+      "methods": ["POST"]
+    },
+    {
+      "path": "/pdpp/v1/token/revoke",
       "hosts": ["server"],
       "methods": ["POST"]
     },
@@ -222,7 +284,7 @@
     },
     {
       "path": "/v1/blobs",
-      "hosts": ["server"],
+      "hosts": ["lite", "server"],
       "methods": ["GET"]
     },
     {
@@ -280,8 +342,17 @@
       "methods": ["ALL", "DELETE", "GET"]
     },
     {
-      "path": "/v1/records/completions",
+      "path": "/v1/owner/drk-stanza",
       "hosts": ["server"],
+      "methods": ["ALL", "PUT"]
+    },
+    {
+      "path": "/v1/records",
+      "hosts": ["server"]
+    },
+    {
+      "path": "/v1/records/completions",
+      "hosts": ["lite", "server"],
       "methods": ["POST"]
     },
     {
@@ -313,7 +384,7 @@
     },
     {
       "path": "/v1/streams",
-      "hosts": ["server"],
+      "hosts": ["lite", "server"],
       "methods": ["DELETE", "GET", "POST"]
     },
     {

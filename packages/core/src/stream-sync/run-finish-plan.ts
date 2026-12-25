@@ -31,6 +31,8 @@ export interface RunFinishInput {
   readonly finish: RunFinish;
   readonly streams: Readonly<Record<string, StreamObservation>>;
   readonly checkpoints: Readonly<Record<string, JsonValue>>;
+  /** Raw V1 natural listing ends. Absence keeps the prior policy. */
+  readonly finished?: readonly string[];
   readonly provenFullStreams?: readonly string[];
 }
 
@@ -38,7 +40,7 @@ export interface RunFinishPlan {
   readonly streamStatus?: Readonly<Record<string, "succeeded" | "held">>;
   /** `failed`: nothing of the run counts; run end discards it. */
   readonly outcome: Exclude<EndOutcome, "cancelled">;
-  /** Sorted. Upserts of other streams are dropped; deletes always count. */
+  /** Sorted. Only these streams may apply deletes; held streams may keep upserts. */
   readonly covered: readonly string[];
   readonly provenFull: readonly string[];
   readonly candidate: Readonly<Record<string, JsonValue>>;
@@ -61,6 +63,19 @@ export function blockUpward(
     const before = blocked.size;
     for (const [child, parents] of dependencies)
       if (blocked.has(child)) for (const parent of parents) blocked.add(parent);
+    if (blocked.size === before) return;
+  }
+}
+
+/** A blocked parent blocks the streams read through it, transitively. */
+export function blockDownward(
+  blocked: Set<string>,
+  dependencies: StreamDependencies,
+): void {
+  for (;;) {
+    const before = blocked.size;
+    for (const [child, parents] of dependencies)
+      if (parents.some((parent) => blocked.has(parent))) blocked.add(child);
     if (blocked.size === before) return;
   }
 }
@@ -307,8 +322,8 @@ export function planRunFinish(
     };
   }
   if (answered.length === 0 && selected.length > 0) {
-    // Nothing confirmed. Explicit deletes still count, key by key; no cursor
-    // moves. A run that selected no stream has nothing to confirm.
+    // Nothing confirmed. Keep the delete-only terminal outcome stable; no
+    // cursor moves. A run that selected no stream has nothing to confirm.
     return anyDelete
       ? {
           outcome: "retry_pending",
@@ -337,22 +352,28 @@ function planRawV1(
   anyDelete: boolean,
 ): RunFinishPlan {
   const completed = input.finish === "completed";
+  const finished =
+    input.finished === undefined ? undefined : new Set(input.finished);
+  const legacyCovered = (stream: string, o: StreamObservation) =>
+    o.sourceAnswered !== false &&
+    (completed
+      ? run.declared(stream)?.mode !== "full_refresh" ||
+        anyRecord(o) ||
+        proven.has(stream)
+      : anyRecord(o));
   const covered = run.selected.filter((stream) => {
     const o = run.obs(stream);
     if (
-      o.sourceAnswered === false ||
       skipped(o) ||
       o.detailGap !== "none" ||
       o.invalidDetailCoverage ||
       o.failedInDone
     )
       return false;
-    if (!completed) return anyRecord(o);
-    return (
-      run.declared(stream)?.mode !== "full_refresh" ||
-      anyRecord(o) ||
-      proven.has(stream)
-    );
+    // Natural completion governs coverage, not the independent whole-read proof.
+    return finished === undefined
+      ? legacyCovered(stream, o)
+      : finished.has(stream);
   });
   const held = run.selected.filter((stream) => !covered.includes(stream));
   const retry = run.selected.some(
@@ -373,9 +394,14 @@ function planRawV1(
         ? "partial"
         : "succeeded",
     covered,
+    // A newly covered stream gets no new replacement authority. In particular,
+    // a certified failed DONE still needs a record to prove its stream whole.
     provenFull:
       completed || certified
-        ? covered.filter((stream) => proven.has(stream))
+        ? covered.filter(
+            (stream) =>
+              proven.has(stream) && legacyCovered(stream, run.obs(stream)),
+          )
         : [],
     candidate: completed
       ? safeCheckpoints(run, input.checkpoints, covered, false, true, held)
@@ -421,8 +447,8 @@ function planFailedDone(
   const certified =
     input.finish === "certified_failed_done" &&
     run.selected.some((stream) => run.obs(stream).failedInDone);
-  // A stream named failed in DONE is never covered: its upserts are never
-  // kept, while its explicit deletes still publish (end keeps every delete).
+  // A stream named failed in DONE is never covered. Run end can still
+  // admit its upserts without giving it deletion or cursor authority.
   const published = run.selected.filter(
     (stream) =>
       run.obs(stream).sourceAnswered !== false &&
@@ -496,7 +522,14 @@ export function parseEndRequest(
   const invalid = (why: string) =>
     new RunIntakeError("invalid_request", `end: ${why}`);
   if (!isPlainObject(body)) throw invalid("body must be an object");
-  const { finish, streams, checkpoints, lastBatch, provenFullStreams } = body;
+  const {
+    finish,
+    streams,
+    checkpoints,
+    lastBatch,
+    finished,
+    provenFullStreams,
+  } = body;
   if (
     finish !== "completed" &&
     finish !== "certified_failed_done" &&
@@ -528,5 +561,16 @@ export function parseEndRequest(
       provenFullStreams.some((s) => typeof s !== "string"))
   )
     throw invalid("provenFullStreams must be strings");
+  if (
+    finished !== undefined &&
+    (!Array.isArray(finished) ||
+      finished.some(
+        (s, i) =>
+          typeof s !== "string" ||
+          !declaredStreams.includes(s) ||
+          finished.indexOf(s) !== i,
+      ))
+  )
+    throw invalid("finished must be unique declared stream names");
   return body as unknown as EndRequest;
 }

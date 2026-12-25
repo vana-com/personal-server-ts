@@ -144,6 +144,8 @@ export interface PersonalServerScopeUpload {
 
 export interface PersonalServerListDataOptions {
   scopePrefix?: string;
+  /** Use the same complete-scope inventory as grantees. */
+  publicScopes?: boolean;
   limit?: number;
   offset?: number;
   auth?: PersonalServerOwnerAuth;
@@ -198,6 +200,8 @@ export interface PersonalServerReadDataOptions {
   grantId?: string;
   fileId?: string;
   at?: string;
+  /** Only serve a complete stream head, including for an owner. */
+  requireComplete?: boolean;
   auth?: PersonalServerOwnerAuth;
   headers?: Record<string, string>;
 }
@@ -206,6 +210,13 @@ export interface PersonalServerSyncTriggerResult {
   status: "started" | "disabled";
   message?: string;
   fileId?: string;
+  /**
+   * Sources whose data the cycle did not upload. Absent when every source went
+   * through, and from a server or an account mode that does not report it.
+   * `reason`: `unavailable` (no answer; the server tries again), `refused`,
+   * `update_required` or `failed`. Treat an unknown word as `failed`.
+   */
+  failedSources?: readonly { connector: string; reason: string }[];
 }
 
 export interface PersonalServerAuthRequestOptions {
@@ -384,7 +395,7 @@ export class PersonalServerReadInterrupted extends PersonalServerClientError {
 }
 
 export interface PersonalServerHealthRegistration {
-  ownerAddress: `0x${string}`;
+  ownerAddress?: `0x${string}`;
   serverAddress: `0x${string}`;
   publicKey: `0x${string}`;
   serverUrl: string;
@@ -451,7 +462,7 @@ export function createPersonalServerInfoFromHealth(params: {
       : params.publicUrl;
   const apiOrigin = publicUrl ?? health.apiOrigin ?? params.localUrl ?? null;
   const gatewayConfig = stripGatewayUrl(health.gatewayConfig);
-  const candidate = health.registration
+  const candidate = health.registration?.ownerAddress
     ? {
         ownerAddress: health.registration.ownerAddress,
         serverAddress: health.registration.serverAddress,
@@ -555,6 +566,7 @@ export function dataListPath(
 ): string {
   const params = new URLSearchParams();
   if (options.scopePrefix) params.set("scopePrefix", options.scopePrefix);
+  if (options.publicScopes) params.set("publicScopes", "true");
   if (options.limit !== undefined) params.set("limit", String(options.limit));
   if (options.offset !== undefined)
     params.set("offset", String(options.offset));
@@ -595,6 +607,7 @@ export function dataReadPath(
   if (options.grantId) params.set("grantId", options.grantId);
   if (options.fileId) params.set("fileId", options.fileId);
   if (options.at) params.set("at", options.at);
+  if (options.requireComplete) params.set("requireComplete", "true");
   const query = params.toString();
   return `/v1/data/${encodeURIComponent(scope)}${query ? `?${query}` : ""}`;
 }
@@ -630,6 +643,13 @@ async function readJsonBody(response: Response): Promise<unknown> {
   } catch (error) {
     // A body it stopped reading still holds what produced it.
     await response.body?.cancel(error).catch(() => undefined);
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "name" in error &&
+      error.name === "AbortError"
+    )
+      throw error;
     throw new PersonalServerReadInterrupted({
       status: response.status,
       cause: error,

@@ -1,3 +1,7 @@
+import {
+  createRegistryObservationTracker,
+  nextRegistryObservation,
+} from "./registry-observation.js";
 /**
  * An in-memory `StreamSyncRegistry`: the same port the gateway client
  * implements, held in process memory. A host that is built without a gateway
@@ -21,6 +25,7 @@ import {
 import { gatewayBatchRefusal } from "../localdb/batch-contract.js";
 import { streamSyncHashes } from "./crypto.js";
 import {
+  BlobOverLimitError,
   RegistryBatchRouteMissingError,
   RegistryRefusedError,
   type RegistryBatchPolicy,
@@ -31,6 +36,7 @@ import {
   type RegistryRequirementFailure,
   type SignedRegistryBatch,
   type SignedRegistryPost,
+  type BoundedStreamSyncBlobReader,
   type StreamSyncBlobs,
   type StreamSyncRegistry,
 } from "./ports.js";
@@ -71,18 +77,27 @@ export class MemoryStreamSyncRegistry implements StreamSyncRegistry {
   /** A test holds the caller here: the registry committed, the caller has not heard. */
   afterPost?: (request: SignedRegistryPost) => Promise<void>;
 
+  private readonly observation = createRegistryObservationTracker();
+  readonly observedHead = this.observation.observedHead;
+
   async read(scope: string): Promise<ControlRead> {
+    const observed = nextRegistryObservation();
     await this.beforeRead?.(scope);
     const rows = this.versions.get(scope);
-    if (!rows?.length) return { found: false };
+    if (!rows?.length)
+      return this.observation.observe(scope, { found: false }, observed);
     const head = rows[rows.length - 1]!;
-    return {
-      found: true,
-      version: rows.length,
-      dataHash: head.dataHash,
-      metadataHash: head.metadataHash,
-      deleted: false,
-    };
+    return this.observation.observe(
+      scope,
+      {
+        found: true,
+        version: rows.length,
+        dataHash: head.dataHash,
+        metadataHash: head.metadataHash,
+        deleted: false,
+      },
+      observed,
+    );
   }
 
   async post(request: SignedRegistryPost): Promise<RegistryPostResult> {
@@ -335,7 +350,7 @@ export function createMemoryStreamSyncRegistry(): StreamSyncRegistry {
  */
 export function createMemoryStreamSyncBlobs(
   policy: Partial<StorageAccessPolicy> = {},
-): StreamSyncBlobs {
+): StreamSyncBlobs & BoundedStreamSyncBlobReader {
   const blobs = new Map<string, Uint8Array>();
   return {
     governor: createStorageAccess({
@@ -345,8 +360,19 @@ export function createMemoryStreamSyncBlobs(
     async put(key, bytes) {
       blobs.set(key, bytes.slice());
     },
-    async get(key) {
+    async get(key, signal) {
+      signal?.throwIfAborted();
       return blobs.get(key) ?? null;
+    },
+    async getBounded(key, room, signal) {
+      signal?.throwIfAborted();
+      room.took(0);
+      const bytes = blobs.get(key);
+      if (!bytes) return null;
+      if (bytes.length > room.limit())
+        throw new BlobOverLimitError(bytes.length);
+      room.took(bytes.length);
+      return bytes;
     },
     async exists(key) {
       return blobs.has(key);

@@ -41,7 +41,7 @@ export const ACCESS_ACTIVITY_DESCRIPTOR = {
     ];
     if (
       Object.keys(data).length !== fields.length ||
-      fields.some((key) => !(key in data)) ||
+      Object.keys(data).some((key) => !fields.includes(key)) ||
       data.schemaVersion !== 1 ||
       data.phase !== "served-start" ||
       typeof data.action !== "string" ||

@@ -246,7 +246,9 @@ function createLoaderAnalysis(source) {
   let changed = true;
   while (changed) {
     changed = false;
-    const visit = (node) => {
+    const pending = [source];
+    while (pending.length > 0) {
+      const node = pending.pop();
       let kind;
       let name;
       if (
@@ -273,9 +275,10 @@ function createLoaderAnalysis(source) {
           changed = true;
         }
       }
-      ts.forEachChild(node, visit);
-    };
-    visit(source);
+      ts.forEachChild(node, (child) => {
+        pending.push(child);
+      });
+    }
   }
   const isDeclarationName = (node) => {
     const parent = node.parent;
@@ -460,6 +463,20 @@ for (const dir of fs.readdirSync(path.join(root, "packages"))) {
           loaders.isUnanalysableImportMeta(node))
       )
         reportUnanalysable(node);
+      if (specifier?.startsWith("#")) {
+        const mapping = pkg.imports?.[specifier];
+        const target = typeof mapping === "string" ? mapping : mapping?.default;
+        if (
+          typeof target !== "string" ||
+          !target.startsWith("./") ||
+          !packedFiles.has(path.posix.normalize(target))
+        ) {
+          violations.push(
+            `${relFile} imports unpacked private target ${specifier}`,
+          );
+        }
+        continue;
+      }
       if (specifier?.startsWith(".")) {
         const target = path.posix.normalize(
           path.posix.join(path.posix.dirname(packedPath), specifier),

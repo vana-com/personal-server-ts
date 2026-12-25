@@ -8,18 +8,15 @@ import {
   type SpooledView,
   type StreamedReadDecision,
 } from "../stream-sync-read/service.js";
+import type { StreamScopeResolver } from "../stream-sync-read/scope-resolution.js";
 import { streamReadScope } from "../stream-sync-read/routing.js";
 import {
   RegistryUnavailableBeforeWriteError,
   type StreamSyncFiles,
 } from "../stream-sync/ports.js";
-import {
-  ensureRegisteredRead,
-  registeredReadPosition,
-} from "./registered-read.js";
-import { applyConnection } from "./apply.js";
+import { registeredReadPosition } from "./registered-read.js";
 import { nextApplied } from "./apply-progress.js";
-import type { LocalSyncDeps } from "./deps.js";
+import type { LocalReadDeps } from "./deps.js";
 import { readerOf } from "./driver.js";
 import { pinAliasStreams } from "./alias-view.js";
 import { projectAlias } from "./alias-projection.js";
@@ -269,7 +266,9 @@ interface PinnedAlias {
  * `projectAlias`). A host without one (a phone or a browser) builds alias
  * bodies in memory, and refuses one above `ARRAY_BUDGET`, as before alias paging.
  */
-export type LocalResolverParts =
+export type LocalResolverParts = {
+  readonly streamScopes?: () => StreamScopeResolver;
+} & (
   | {
       readonly query: RecordQuery;
       readonly aliasQuery?: undefined;
@@ -290,10 +289,24 @@ export type LocalResolverParts =
       readonly aliasScopes?: AliasScopes;
       readonly aliasTargets?: AliasTargets;
       readonly aliasSpool?: StreamSyncFiles;
-    };
+    }
+);
 
-export function createLocalResolver(
-  deps: LocalSyncDeps,
+/** How a resolver brings a connection up to date, supplied by its caller. */
+export interface ResolverFreshness {
+  /** Run before a connection is selected; a rejection ends the read. */
+  readonly apply: (connectionId: string) => Promise<unknown>;
+  /** A paid read needs these streams in the accepted log; false refuses it. */
+  readonly ensureRegistered: (
+    connectionId: string,
+    streams: readonly string[],
+    signal?: AbortSignal,
+  ) => Promise<boolean>;
+}
+
+export function createResolverWith(
+  freshness: ResolverFreshness,
+  deps: LocalReadDeps,
   parts: LocalResolverParts,
 ): LocalResolver {
   const aliasQuery: RecordQuery = parts.aliasQuery ?? parts.query;
@@ -335,7 +348,7 @@ export function createLocalResolver(
     progressive: boolean,
   ): Promise<void> {
     const id = connection.connection_id;
-    const flight = applyConnection(deps, id);
+    const flight = freshness.apply(id);
     if (!progressive || target.alias) {
       await flight;
       return;
@@ -491,11 +504,7 @@ export function createLocalResolver(
       return deleted();
     }
     if (connection.control_state === "foreign") return { kind: "key_mismatch" };
-    const includeIncomplete =
-      input.isOwnerView &&
-      input.includeIncomplete === true &&
-      !input.requireRegistered &&
-      !candidate.target.alias;
+    const includeIncomplete = input.includeIncomplete === true && !alias;
     const all = await streams(connection.connection_id, includeIncomplete);
     const { streams: installed, missingRequired } = servedStreams(
       candidate.target,
@@ -647,9 +656,10 @@ export function createLocalResolver(
       return { kind: "invalid_cursor" };
     const scope = streamReadScope(input.scope) ?? input.scope;
     const targets = targetsForScope(
-      scope,
+      input.scope,
       new Set(parts.aliasScopes?.() ?? []),
       parts.aliasTargets,
+      parts.streamScopes?.(),
     );
     if (
       targets.some(
@@ -658,10 +668,14 @@ export function createLocalResolver(
     )
       return { kind: "invalid_binding" };
     // A stream that is still loading is served to its owner alone.
-    const progressive = progressiveFirstLoad && input.isOwnerView;
+    const ownerInspection = input.isOwnerView && !input.requireComplete;
+    const progressive = progressiveFirstLoad && ownerInspection;
+    // The caller decides who may read a live installed incomplete head (owner
+    // inspection, MCP grant reads). A read that asks for completeness, or a
+    // paid read bound to a registered fold, still serves complete heads only.
     const includeIncomplete =
-      input.isOwnerView &&
       input.includeIncomplete === true &&
+      !input.requireComplete &&
       !input.requireRegistered;
     const candidates: Candidate[] = [];
     let sawDeleted = false;
@@ -692,7 +706,7 @@ export function createLocalResolver(
           (input.connection === null || input.connection === c.ns)
         ) {
           try {
-            if (c.pending_delete) await applyConnection(deps, c.connection_id);
+            if (c.pending_delete) await freshness.apply(c.connection_id);
             else await applyFor(c, target, progressive);
           } catch (error) {
             if (!(error instanceof RegistryUnavailableBeforeWriteError))
@@ -784,8 +798,7 @@ export function createLocalResolver(
     }
     if (
       input.requireRegistered &&
-      !(await ensureRegisteredRead(
-        deps,
+      !(await freshness.ensureRegistered(
         chosen.connection.connection_id,
         chosen.streams.map((s) => s.stream),
         input.signal,
@@ -806,7 +819,7 @@ export function createLocalResolver(
       const built = await deps.queue.run(
         chosen.connection.connection_id,
         "end",
-        () => build({ ...input, scope }, chosen, spool),
+        () => build({ ...input, scope, includeIncomplete }, chosen, spool),
       );
       // An alias is projected outside the queue: its check may wait for
       // memory that a paused client holds, and the queue must not wait with
@@ -818,8 +831,7 @@ export function createLocalResolver(
     // A collector can commit between the early coverage check and build.
     // Publish outside the queue and reselect the body once in that case.
     if (decision.kind === "read_not_registered" && input.requireRegistered) {
-      const registered = await ensureRegisteredRead(
-        deps,
+      const registered = await freshness.ensureRegistered(
         chosen.connection.connection_id,
         chosen.target.streams,
         input.signal,

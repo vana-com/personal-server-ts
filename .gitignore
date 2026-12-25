@@ -7,7 +7,6 @@ coverage/
 .env
 .env.*
 !.env.example
-deploy/dstack/images.env
 *.log
 # Build artifacts that may land in src/ (should go to dist/)
 packages/*/src/**/*.js
@@ -24,7 +23,6 @@ packages/server/bin/
 /HANDOFF-*.md
 /RESULT-*.md
 /REVIEW-*.md
-/PREWARM-*.md
 
 # Rust build output for packages/lite/rust/*
 packages/lite/rust/*/target/

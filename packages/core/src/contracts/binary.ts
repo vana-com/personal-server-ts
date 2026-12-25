@@ -37,9 +37,65 @@ export function binaryMimeType(request: Request): string {
 export function binaryFilename(request: Request): string | undefined {
   const explicit = request.headers.get("x-filename");
   if (explicit) return explicit;
-  const disposition = request.headers.get("content-disposition");
-  const match = disposition?.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i);
-  return match ? decodeURIComponent(match[1]) : undefined;
+  return filenameFromContentDisposition(
+    request.headers.get("content-disposition"),
+  );
+}
+
+/**
+ * The filename a Content-Disposition value names. The extended `filename*`
+ * wins over the plain one (RFC 6266). A quoted value keeps its spaces and its
+ * backslash escapes (`\"`, `\\`) are undone; an unquoted value is trimmed.
+ */
+export function filenameFromContentDisposition(
+  disposition: string | null | undefined,
+): string | undefined {
+  if (!disposition) return undefined;
+  const parameters = Array.from(
+    disposition.matchAll(
+      /(?:^|;)\s*filename(\*)?\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]*))/gi,
+    ),
+  );
+  const extended = parameters.find((match) => match[1]);
+  const plain = parameters.find((match) => !match[1]);
+  const selected = extended ?? plain;
+  if (!selected) return undefined;
+  const quoted = selected[2] !== undefined;
+  const value = quoted
+    ? selected[2].replace(/\\(.)/g, "$1")
+    : (selected[3] ?? "").trim();
+  if (!selected[1]) return value;
+  const encoded = value.trim().replace(/^UTF-8''/i, "");
+  try {
+    const decoded = decodeURIComponent(encoded);
+    if (decoded !== "") return decoded;
+    if (!plain) return undefined;
+    return plain[2] !== undefined
+      ? plain[2].replace(/\\(.)/g, "$1")
+      : (plain[3] ?? "").trim();
+  } catch {
+    if (!plain) return undefined;
+    return plain[2] !== undefined
+      ? plain[2].replace(/\\(.)/g, "$1")
+      : (plain[3] ?? "").trim();
+  }
+}
+
+/** Build a safe download disposition with an ASCII fallback and UTF-8 name. */
+export function binaryContentDisposition(filename: string): string {
+  const fallback = filename.replace(/[\u0000-\u001f\u007f-\uffff%"\\]/g, "_");
+  let encoded: string;
+  try {
+    encoded = encodeURIComponent(filename).replace(
+      /['()*]/g,
+      (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+    );
+  } catch {
+    // Lone surrogates cannot be percent-encoded; the ASCII filename remains
+    // safe and readable enough to identify the download.
+    return `attachment; filename="${fallback}"`;
+  }
+  return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
 }
 
 export interface BinaryEnvelopeData extends Record<string, unknown> {

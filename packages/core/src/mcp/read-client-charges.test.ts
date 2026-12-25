@@ -12,7 +12,8 @@ import {
 } from "@opendatalabs/vana-sdk/browser";
 import { handlePersonalServerDataRequest } from "../api/index.js";
 import { createMcpDataReadClient, McpDataReadError } from "./read-client.js";
-import { MCP_TOOLS, type McpToolContext } from "./tools.js";
+import { MCP_TOOLS } from "./memory-tools.js";
+import type { McpToolContext } from "./tools.js";
 import type { McpConnectionRecord } from "./types.js";
 import { createMcpSessionAuthPort } from "./session.js";
 import { encodePaymentHeader, nextPaymentNonce } from "../payment/x402.js";
@@ -97,7 +98,12 @@ async function harness(options: HarnessOptions = {}) {
   const builder = privateKeyToAccount(generatePrivateKey());
   // The server key signs each access record, as a challenge would.
   const serverAccount = privateKeyToAccount(generatePrivateKey());
-  const fee = { totalDue: "100", asset: ASSET };
+  const fee = {
+    totalDue: "100",
+    registrationFee: "0",
+    dataAccessFee: "100",
+    asset: ASSET,
+  };
   const gatewayGrant = {
     id: GRANT_ID,
     grantorAddress: OWNER,
@@ -336,6 +342,7 @@ async function harness(options: HarnessOptions = {}) {
 async function readAllPages(
   h: Awaited<ReturnType<typeof harness>>,
   scope: string,
+  bind?: { scope: string; version: number },
 ) {
   let cursor: string | undefined;
   let pages = 0;
@@ -345,7 +352,7 @@ async function readAllPages(
       grantId: GRANT_ID,
       cursor,
       maxBytes: PAGE_BYTES,
-      payment: await h.proof(),
+      payment: await h.proof(bind),
       tool: "read_scope",
     });
     pages += 1;
@@ -446,7 +453,7 @@ describe("mcp/read-client charges", () => {
 describe("mcp/read-client charges on a stream view", () => {
   it("settles each paged read of a view once per page and never reports it as fulfilment", async () => {
     const h = await harness({ stream: true });
-    const pages = await readAllPages(h, STREAM_SCOPE);
+    const pages = await readAllPages(h, STREAM_SCOPE, await servedNow(h));
 
     expect(pages).toBeGreaterThan(1);
     expect(h.paymentFetch).toHaveBeenCalledTimes(pages);
@@ -459,7 +466,7 @@ describe("mcp/read-client charges on a stream view", () => {
     const page = await h.client.readScopeBlocks({
       scope: STREAM_SCOPE,
       grantId: GRANT_ID,
-      payment: await h.proof(),
+      payment: await h.proof(await servedNow(h)),
       tool: "read_scope",
     });
 
@@ -486,7 +493,7 @@ describe("mcp/read-client charges on a stream view", () => {
     const page = await h.client.readScopeBlocks({
       scope: STREAM_SCOPE,
       grantId: GRANT_ID,
-      payment: await h.proof(),
+      payment: await h.proof(await servedNow(h)),
       tool: "read_scope",
     });
 

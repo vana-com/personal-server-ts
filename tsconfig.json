@@ -6,7 +6,7 @@
     { "path": "packages/stream-sync" },
     { "path": "packages/server" },
     { "path": "packages/cli" },
-    { "path": "packages/enclave" },
+    { "path": "packages/front-door" },
     { "path": "scripts" }
   ],
   "files": []

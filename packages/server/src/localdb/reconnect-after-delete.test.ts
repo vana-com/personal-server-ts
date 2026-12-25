@@ -16,12 +16,12 @@ import {
   handlePersonalServerDataRequest,
   type PersonalServerDataApiDeps,
 } from "../../../core/src/api/index.js";
-import { applyConnection } from "../../../core/src/localdb/apply.js";
+import { applyConnection } from "../../../core/src/localdb/device-apply.js";
 import {
   RegistryUnavailableBeforeWriteError,
   RegistryUnavailableError,
 } from "../../../core/src/stream-sync/ports.js";
-import { createLocalResolver } from "../../../core/src/localdb/resolve.js";
+import { createLocalResolver } from "../../../core/src/localdb/device-resolve.js";
 import { createRecordQuery } from "../../../core/src/localdb/query.js";
 import type { DeleteIntent } from "../../../core/src/localdb/delete.js";
 import {

@@ -200,7 +200,7 @@ describe("a standalone legacy retirement after the switch", () => {
   });
 
   for (const failure of ["head", "signer"] as const)
-    it(`a rejected ${failure} preflight followed by a foreign pin+1 tombstone settles on the next pass`, async () => {
+    it(`a rejected ${failure} preflight followed by a foreign pin+1 tombstone blocks on the next pass`, async () => {
       const failed = new Set<string>();
       const f: Fixture = await reconnected({
         host:
@@ -236,11 +236,15 @@ describe("a standalone legacy retirement after the switch", () => {
       await vi.waitFor(async () =>
         expect(await f.a.sync.legacyRetirer.status(GH)).toEqual({
           retireId,
-          legacy: DONE,
+          legacy: {
+            state: "blocked",
+            reason: "legacy_tombstone_unacknowledged",
+          },
         }),
       );
       expect(gatewayDeletes(f.fake)).toEqual([]);
-      expect(failed.size).toBe(SCOPES.length);
+      expect(failed.size).toBe(1);
+      expect(storageDeletes(f.fake)).toEqual([]);
     });
 
   it("retires a pinned legacy scope after reconnect without changing current control, stream head or records", async () => {
@@ -450,7 +454,7 @@ describe("a standalone legacy retirement after the switch", () => {
     expect(storageDeletes(f.fake)).toEqual([]);
   });
 
-  it("a foreign pin+1 tombstone installed between head read and preflight settles on the next pass", async () => {
+  it("a foreign pin+1 tombstone installed between head read and preflight blocks on the next pass", async () => {
     const f = await reconnected({
       wrapLegacy: (ports) => ({
         ...ports,
@@ -466,13 +470,13 @@ describe("a standalone legacy retirement after the switch", () => {
     await vi.waitFor(async () =>
       expect(await f.a.sync.legacyRetirer.status(GH)).toEqual({
         retireId,
-        legacy: DONE,
+        legacy: { state: "blocked", reason: "legacy_tombstone_unacknowledged" },
       }),
     );
     expect(gatewayDeletes(f.fake)).toEqual([]);
     for (const scope of SCOPES) {
-      expect(f.fake.blobCount(scope)).toBe(0);
-      expect(f.legacy.storage.countVersions(scope)).toBe(0);
+      expect(f.fake.blobCount(scope)).toBe(2);
+      expect(f.legacy.storage.countVersions(scope)).toBe(1);
     }
   });
 
@@ -566,7 +570,7 @@ describe("a standalone legacy retirement after the switch", () => {
     await vi.waitFor(() => expect(f.a.sync.legacyRetirer.retained()).toBe(0));
   });
 
-  it("accepts a tombstone another writer put directly after the pinned head", async () => {
+  it("blocks on a tombstone another writer put directly after the pinned head", async () => {
     const gate = (() => {
       let open!: () => void;
       const opened = new Promise<void>((resolve) => (open = resolve));
@@ -590,11 +594,11 @@ describe("a standalone legacy retirement after the switch", () => {
     await vi.waitFor(async () =>
       expect(await f.a.sync.legacyRetirer.status(GH)).toEqual({
         retireId,
-        legacy: DONE,
+        legacy: { state: "blocked", reason: "legacy_tombstone_unacknowledged" },
       }),
     );
     expect(gatewayDeletes(f.fake)).toEqual([]);
-    for (const scope of SCOPES) expect(f.fake.blobCount(scope)).toBe(0);
+    for (const scope of SCOPES) expect(f.fake.blobCount(scope)).toBe(2);
   });
 
   // A status poll reports the verdict. It is not a retry: a blocked intent is

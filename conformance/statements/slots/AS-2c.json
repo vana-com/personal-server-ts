@@ -1,0 +1,34 @@
+{
+  "_slot": {
+    "recordId": "AS-2c",
+    "status": "ready",
+    "reason": "The part that requests alone cannot decide.",
+    "evidenceMethod": "exchange",
+    "role": "authorization-server",
+    "level": "normative-statement",
+    "coreLine": 2515,
+    "coreText": "Treats an otherwise valid selection that is infeasible under privately accepted capabilities as owner-dependent eligibility, only within authenticated review.",
+    "sourceDraft": "Product code at the measured commit.",
+    "reviewState": "Each cited file was read at the base and is unchanged in the measured commit.",
+    "candidateDrafts": [],
+    "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
+    "filledBy": {
+      "signer": "sign.mts --signer (Tim's chosen signer name; never preset)",
+      "issuedAt": "sign.mts at signing time",
+      "expiresAt": "sign.mts --days after issuedAt",
+      "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
+      "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
+    },
+    "verdict": "DRAFT"
+  },
+  "kind": "self-signed",
+  "requirementIds": [
+    "AS-2c"
+  ],
+  "signer": "<FILLED_BY sign.mts --signer>",
+  "statement": "On this Personal Server a source declaration is accepted per owner, so whether a selection fits it is private. A selection that is valid in its own grammar but names a stream, field or preset the owner's retained declaration does not offer is not refused when the request is sent: public validation runs first and answers only for the request's own shape (packages/core/src/pdpp-http/pdpp-auth.ts:1328-1350), then the declaration is checked and any failure is stored on a session that opens as an ordinary one does (pdpp-auth.ts:1408-1487). The stored reason is returned only by the review and approval routes, after the owner token has been matched to the session's owner (pdpp-auth.ts:1544-1575,1729-1755,3470-3485), and no grant can be approved for that session (packages/core/src/pdpp/approval.ts:524-535,774-785). The client receives the same access_denied an owner decline produces.",
+  "issuedAt": "<FILLED_BY sign.mts>",
+  "expiresAt": "<FILLED_BY sign.mts>",
+  "subjectSha256": "<FILLED_BY sign.mts>",
+  "signature": "<FILLED_BY sign.mts>"
+}

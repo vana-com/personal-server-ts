@@ -11,6 +11,7 @@ import {
   binaryLength,
   clearMalformedManifest,
   readBinary,
+  readBinaryRange,
   verifyBinary,
   writeCanonicalBinary,
 } from "./pdpp-binary-chunks.js";
@@ -291,7 +292,10 @@ export interface ReplicaCanonicalPort {
  * Build the replica port of a canonical database. Applies the replica schema
  * first (readonly handles must already have it).
  */
-export function createReplicaCanonicalPort(db: Database) {
+function createReplicaCanonicalPort(
+  db: Database,
+  assertSourceWriteOpen: () => void,
+) {
   if (db.readonly) assertReplicaSchema(db);
   else {
     // Refuse behind a closed door before any replica write.
@@ -312,6 +316,7 @@ export function createReplicaCanonicalPort(db: Database) {
     db,
     () => currentReplicaWriterIdentity(db)?.operationWriter ?? writerId,
     () => journalObserver?.(),
+    assertSourceWriteOpen,
   );
   const insertLocalWrite = db.prepare(`
     INSERT INTO pdpp_replica_own_writes
@@ -564,6 +569,16 @@ export function createReplicaCanonicalPort(db: Database) {
           ? (bytes as Uint8Array<ArrayBuffer>)
           : undefined;
       },
+      // Same source order as readVerified: chunks first, else the legacy row.
+      readRange: (meta, start, endInclusive) =>
+        readBinaryRange(
+          db,
+          "canonical",
+          meta.blobId,
+          meta.sizeBytes,
+          start,
+          endInclusive,
+        ),
       // A malformed manifest vetoes every reader; a blob write repairs it.
       clearMalformed: (blobId) =>
         clearMalformedManifest(db, "canonical", blobId),
@@ -655,7 +670,8 @@ export function createReplicaRecordStore(
   let replica: ReturnType<typeof createReplicaCanonicalPort> | undefined;
   const store = createSqliteRecordStore(db, {
     ...options,
-    replica: () => (replica = createReplicaCanonicalPort(db)).port,
+    replica: (db, assertSourceWriteOpen) =>
+      (replica = createReplicaCanonicalPort(db, assertSourceWriteOpen)).port,
   });
   const r = replica!;
   return Object.assign(store, {

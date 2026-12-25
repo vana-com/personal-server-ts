@@ -52,6 +52,8 @@ function isAccessLogEntry(value: unknown): value is AccessLogEntry {
 export interface AccessLogReadResult {
   logs: AccessLogEntry[];
   total: number;
+  /** Nonblank rows skipped in the full scan, if any (not just this page). */
+  skippedInvalid?: number;
   limit: number;
   offset: number;
 }
@@ -89,6 +91,7 @@ export function createAccessLogReader(logsDir: string): AccessLogReader {
       );
 
       const allEntries: AccessLogEntry[] = [];
+      let skippedInvalid = 0;
 
       for (const filename of logFiles) {
         const filepath = join(logsDir, filename);
@@ -102,9 +105,11 @@ export function createAccessLogReader(logsDir: string): AccessLogReader {
             const entry: unknown = JSON.parse(line);
             if (isAccessLogEntry(entry)) {
               allEntries.push(entry);
+            } else {
+              skippedInvalid += 1;
             }
           } catch {
-            // Skip malformed lines
+            skippedInvalid += 1;
           }
         }
       }
@@ -119,7 +124,13 @@ export function createAccessLogReader(logsDir: string): AccessLogReader {
       const total = allEntries.length;
       const paginated = allEntries.slice(offset, offset + limit);
 
-      return { logs: paginated, total, limit, offset };
+      return {
+        logs: paginated,
+        total,
+        limit,
+        offset,
+        ...(skippedInvalid > 0 ? { skippedInvalid } : {}),
+      };
     },
   };
 }

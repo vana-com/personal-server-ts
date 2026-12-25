@@ -28,6 +28,8 @@ import type { ChangeProbe } from "./sync-manager.js";
  */
 export const DEFAULT_CHANGE_PROBE_MS = 5_000;
 
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
 /**
  * A probe read that has not answered after this long failed. A probe is
  * optional: a read that never settles must not hold a pull in flight, so the
@@ -57,7 +59,7 @@ export function createRegistryChangeProbe(
   options: RegistryChangeProbeOptions = {},
 ): ChangeProbe | undefined {
   const intervalMs = Number.isFinite(options.intervalMs)
-    ? (options.intervalMs as number)
+    ? Math.min(options.intervalMs as number, MAX_TIMER_DELAY_MS)
     : DEFAULT_CHANGE_PROBE_MS;
   const probeChange = registry.probeChange?.bind(registry);
   if (!probeChange || !(intervalMs > 0)) return undefined;

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { applyConnection } from "../../../core/src/localdb/apply.js";
+import { applyConnection } from "../../../core/src/localdb/device-apply.js";
 import {
   bootstrapConnections,
   connectionsWithStreams,
@@ -25,7 +25,7 @@ vi.mock("../../../core/src/localdb/bootstrap.js", () => ({
   knownActiveConnections: vi.fn(),
   newConnectionsWithStreams: vi.fn(),
 }));
-vi.mock("../../../core/src/localdb/apply.js", () => ({
+vi.mock("../../../core/src/localdb/device-apply.js", () => ({
   applyConnection: vi.fn(),
 }));
 vi.mock("../../../core/src/localdb/log-publish.js", () => ({

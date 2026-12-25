@@ -15,6 +15,11 @@ concurrency:
   group: canary-${{ github.ref }}
   cancel-in-progress: false
 
+permissions:
+  contents: read
+  # Publishing uses npm OIDC Trusted Publishing: no npm token secret.
+  id-token: write
+
 jobs:
   publish-prerelease:
     name: Publish Canary
@@ -29,7 +34,12 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          registry-url: https://registry.npmjs.org
+      # npm OIDC Trusted Publishing needs npm 11.5.1 or later. Node 22 ships
+      # npm 10.9.x, which would publish with no token at all.
+      - name: Use npm with OIDC Trusted Publishing support
+        run: |
+          npm install -g npm@11
+          npm --version
       - run: npm ci
       - run: npm run build
       - run: npm test
@@ -73,21 +83,11 @@ jobs:
           EOF
       - name: Publish stream-sync canary
         run: cd packages/stream-sync && npm publish --tag canary --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
       - name: Publish core canary
         run: cd packages/core && npm publish --tag canary --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
       - name: Publish lite canary
         run: cd packages/lite && npm publish --tag canary --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
       - name: Publish server canary
         run: cd packages/server && npm publish --tag canary --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
       - name: Publish facade canary
         run: cd packages/cli && npm publish --tag canary --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

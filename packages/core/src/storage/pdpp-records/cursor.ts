@@ -48,6 +48,11 @@ export interface ListCursorPayload extends IntegrityBinding {
    * rows.
    */
   orderKey?: "instant";
+  /**
+   * `listSortTag` of the order this position belongs to. `sortValue` is then
+   * that order's sort key (`listPosition`). Absent: emitted order.
+   */
+  sort?: string;
 }
 
 export interface ChangesSinceCursorPayload extends IntegrityBinding {
@@ -69,6 +74,19 @@ export interface ChangesSinceCursorPayload extends IntegrityBinding {
    * Checkpoints carry no position and need none.
    */
   orderKey?: "code-point";
+  /** Page cursors only: the session's direction. Absent: ascending. */
+  order?: "asc" | "desc";
+  /**
+   * `[instance, key]` of each record this session served with a reference
+   * redacted because its target was deleted after the session horizon
+   * (spec-core §4 "Cross-stream references"). On a checkpoint, the records
+   * the next session returns even with an unchanged projection.
+   */
+  redacted?: [string, string][];
+  /** Too many such records to carry: the next session expires (410). */
+  redactedOverflow?: true;
+  /** Page cursors only: the `redacted` set of the checkpoint this session resumed. */
+  redelivered?: [string, string][];
 }
 
 export type CursorPayload = ListCursorPayload | ChangesSinceCursorPayload;

@@ -308,3 +308,14 @@ export {
   type StorageAccessTokenRequest,
   type StorageCredentialProvider,
 } from "@opendatalabs/personal-server-ts-core/storage/adapters";
+
+export type {
+  LitePdppHandle,
+  LitePdppOptions,
+  LitePdppReplaceInput,
+  LitePdppSource,
+} from "./pdpp.js";
+export {
+  createIndexedDbLitePdppPersistence,
+  type LitePdppPersistence,
+} from "./pdpp-persistence.js";

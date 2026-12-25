@@ -105,11 +105,11 @@ interface BindingRowDb {
 function toBinding(row: BindingRowDb): PdppGrantBinding {
   return Object.freeze({
     pdppGrantId: row.pdpp_grant_id,
-    permission: {
+    permission: Object.freeze({
       chainId: row.chain_id,
       contractAddress: row.contract_address as `0x${string}`,
       permissionId: row.permission_id,
-    },
+    }),
     ownerAddress: row.owner_address as `0x${string}`,
     granteeAddress: row.grantee_address as `0x${string}`,
     pdppClientId: row.pdpp_client_id,

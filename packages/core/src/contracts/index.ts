@@ -10,6 +10,7 @@ export {
   parseDataScopeContract,
   readDataContract,
   VersionSupersededError,
+  VersionSlotTakenError,
 } from "./data.js";
 export {
   BINARY_MARKER,

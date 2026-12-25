@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import { createLocalListing } from "../../../core/src/localdb/listing.js";
 import { createRecordQuery } from "../../../core/src/localdb/query.js";
-import { createLocalResolver } from "../../../core/src/localdb/resolve.js";
+import { createLocalResolver } from "../../../core/src/localdb/device-resolve.js";
 import {
   world,
   closeWorldDrivers,
@@ -69,6 +69,47 @@ it("syncs an uncertified first collection between two real databases and lets ea
       expect((await new Response(read.body).json()).data.records).toEqual([
         { id: record.id },
       ]);
+      expect(
+        await resolver.resolve({
+          scope: `pdpp.${CONNECTOR}.${record.stream}`,
+          connection: null,
+          cursor: null,
+          legacyFile: false,
+          isOwnerView: true,
+          includeIncomplete: true,
+          requireComplete: true,
+        }),
+      ).toMatchObject({ kind: "unavailable", reason: "no_data" });
+      const grantRead = {
+        scope: `pdpp.${CONNECTOR}.${record.stream}`,
+        connection: null,
+        cursor: null,
+        legacyFile: false,
+        isOwnerView: false,
+      };
+      // A grantee read the caller did not widen still serves complete heads only.
+      expect(await resolver.resolve(grantRead)).toMatchObject({
+        kind: "unavailable",
+        reason: "no_data",
+      });
+      // An MCP grant read is widened: it serves the same installed records.
+      const mcpRead = await resolver.resolve({
+        ...grantRead,
+        includeIncomplete: true,
+      });
+      expect(mcpRead).toMatchObject({ kind: "view", complete: false });
+      if (!("body" in mcpRead)) throw new Error("missing granted record");
+      expect((await new Response(mcpRead.body).json()).data.records).toEqual([
+        { id: record.id },
+      ]);
+      // A paid read binds payment to a registered fold: never an incomplete head.
+      expect(
+        await resolver.resolve({
+          ...grantRead,
+          includeIncomplete: true,
+          requireRegistered: true,
+        }),
+      ).not.toMatchObject({ kind: "view" });
     }
   }
 });

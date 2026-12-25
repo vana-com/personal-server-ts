@@ -251,8 +251,26 @@ describe("GET /auth/device/approve", () => {
     const html = await res.text();
     expect(html).toContain("A CLI tool is requesting access");
     expect(html).toContain(SERVER_ORIGIN);
-    expect(html).toContain(SERVER_OWNER);
     expect(html).toContain("Approve");
+  });
+
+  it("does not tell a remote visitor whose server it is", async () => {
+    const app = createApp({ localApprovalOrigin: "http://127.0.0.1:34127" });
+
+    const initRes = await app.request(
+      new Request("https://ps.alice.com/", { method: "POST" }),
+    );
+    const sessionId = new URL((await initRes.json()).login).searchParams.get(
+      "session",
+    )!;
+    const res = await app.request(
+      new Request(`https://ps.alice.com/approve?session=${sessionId}`),
+    );
+
+    expect(res.status).toBe(200);
+    const html = (await res.text()).toLowerCase();
+    expect(html).toContain("connect wallet and approve");
+    expect(html).not.toContain(SERVER_OWNER.toLowerCase());
   });
 
   it("shows the requested server origin even when approval happens on the loopback channel", async () => {
@@ -260,7 +278,10 @@ describe("GET /auth/device/approve", () => {
       localApprovalOrigin: "http://127.0.0.1:34127",
     });
 
-    const initRes = await request(app, "/", { method: "POST" });
+    const initRes = await request(app, "/", {
+      method: "POST",
+      headers: { [TEST_REMOTE_ADDR_HEADER]: "127.0.0.1" },
+    });
     const initBody = await initRes.json();
     const sessionId = new URL(initBody.login).searchParams.get("session")!;
 
@@ -276,6 +297,7 @@ describe("GET /auth/device/approve", () => {
     const html = await res.text();
     expect(html).toContain(SERVER_ORIGIN);
     expect(html).not.toContain("127.0.0.1:34127</dd>");
+    expect(html).toContain(SERVER_OWNER);
   });
 
   it("forbids framing of the approval, success and error pages", async () => {
@@ -1113,11 +1135,13 @@ describe("DELETE /auth/device/token", () => {
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ status: "revoked" });
-    expect(tokenStore.isValid).toHaveBeenCalledWith("vana_ps_cli_session");
+    await expect(tokenStore.isValid("vana_ps_cli_session")).resolves.toBe(
+      false,
+    );
     expect(tokenStore.removeToken).toHaveBeenCalledWith("vana_ps_cli_session");
   });
 
-  it("does not mutate the token store for unknown bearer values", async () => {
+  it("lets the token store confirm an idempotent revocation for an unknown bearer", async () => {
     const tokenStore = createMockTokenStore();
     const app = createApp({ tokenStore });
 
@@ -1130,7 +1154,7 @@ describe("DELETE /auth/device/token", () => {
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ status: "revoked" });
-    expect(tokenStore.isValid).toHaveBeenCalledWith("vana_ps_unknown");
-    expect(tokenStore.removeToken).not.toHaveBeenCalled();
+    expect(tokenStore.removeToken).toHaveBeenCalledWith("vana_ps_unknown");
+    await expect(tokenStore.getTokens()).resolves.toEqual([]);
   });
 });

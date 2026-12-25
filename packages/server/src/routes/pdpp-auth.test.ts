@@ -18,7 +18,6 @@ import {
   AuthorizationSessionStore,
   computeS256Challenge,
   openPdppAuthStore,
-  PDPP_API_VERSION,
   PDPP_DATA_ACCESS_TYPE,
   PdppTokenService,
   type DeclarationSnapshot,
@@ -48,6 +47,13 @@ const snapshot: DeclarationSnapshot = {
       fields: ["id", "name", "genres", "source_updated_at"],
       required_fields: ["id"],
       consent_time_field: "source_updated_at",
+      // locked v0.1.0 (AS item 27): a consent_time_field must name a
+      // declared date or date-time string property.
+      schema: {
+        properties: {
+          source_updated_at: { type: "string", format: "date-time" },
+        },
+      },
       primary_key: ["id"],
     },
   ],
@@ -61,6 +67,10 @@ let app: Hono;
 let eligible: string[];
 /** The subject the (stubbed) owner-session middleware reports. */
 let authenticatedSubject: string | null;
+/** How many times the mint re-read the owner's held connections. */
+let refreshes: number;
+/** Registered confidential-client secret, when a test sets one. */
+let registeredSecret: string | undefined;
 
 const inventory: InstanceInventory = { eligibleFor: () => eligible };
 
@@ -78,7 +88,9 @@ function selectionBody(overrides: Record<string, unknown> = {}) {
         source: { id: snapshot.source_id },
         purpose_code: "https://pdpp.dev/purpose/personalization",
         access_mode: "continuous",
-        streams: [{ name: "top_artists" }],
+        // locked v0.1.0: each stream request carries `fields` or `view`
+        // (spec-core L1210).
+        streams: [{ name: "top_artists", fields: ["*"] }],
         ...overrides,
       },
     ],
@@ -150,6 +162,8 @@ beforeEach(() => {
   sessions = new AuthorizationSessionStore();
   eligible = ["spotify-account-a"];
   authenticatedSubject = OWNER;
+  refreshes = 0;
+  registeredSecret = undefined;
 
   app = new Hono();
   app.route(
@@ -161,13 +175,22 @@ beforeEach(() => {
       sessions,
       resolveDeclaration: (sourceId) =>
         sourceId === snapshot.source_id ? snapshot : null,
+      refreshConnectionSources: async () => {
+        refreshes++;
+      },
       inventoryFor: () => inventory,
       currentSubjectId: (_c: Context) => authenticatedSubject,
       // Registered client metadata: redirect_uri is validated by exact match,
       // so an attacker-chosen target cannot receive the authorization code.
       registeredClient: (clientId) =>
         clientId === "music_recommendations"
-          ? { client_id: clientId, redirect_uris: [REDIRECT] }
+          ? {
+              client_id: clientId,
+              redirect_uris: [REDIRECT],
+              ...(registeredSecret !== undefined && {
+                client_secret: registeredSecret,
+              }),
+            }
           : null,
     }),
   );
@@ -253,13 +276,20 @@ describe("the full authorization journey", () => {
       active: boolean;
       grant_id: string;
       pdpp_token_kind: string;
-      authorization_details: Array<{ streams: Array<{ fields: string[] }> }>;
+      authorization_details: Array<{
+        type: string;
+        grant: { grant_id: string; streams: Array<{ fields: string[] }> };
+      }>;
     };
     expect(context.active).toBe(true);
     expect(context.pdpp_token_kind).toBe("client");
     expect(context.grant_id).toBe(grant_id);
-    // The RS gets the complete resolved enforcement context in one response.
-    expect(context.authorization_details[0].streams[0].fields).toContain("id");
+    // AS item 32 / L1415: `{ type, grant }` with the complete grant.
+    expect(context.authorization_details[0].type).toBe(PDPP_DATA_ACCESS_TYPE);
+    expect(context.authorization_details[0].grant.grant_id).toBe(grant_id);
+    expect(context.authorization_details[0].grant.streams[0].fields).toContain(
+      "id",
+    );
     // RFC 9396 §7: the token response MUST carry the authorization_details as
     // granted — identical to what the RS later resolves via introspection.
     expect(issued.authorization_details).toEqual(context.authorization_details);
@@ -288,7 +318,7 @@ describe("the full authorization journey", () => {
 
     const revoked = await postForm(
       "/pdpp/v1/revoke",
-      { grant_id },
+      { grant_id, disposition: "keep" },
       ownerAuth(ownerToken),
     );
     expect(revoked.status).toBe(200);
@@ -363,7 +393,7 @@ describe("owner authentication on the decision endpoints", () => {
     const intruder = scopedOwnerToken(OTHER_OWNER);
     const response = await postForm(
       "/pdpp/v1/revoke",
-      { grant_id },
+      { grant_id, disposition: "keep" },
       ownerAuth(intruder),
     );
     expect(response.status).toBe(404);
@@ -411,6 +441,29 @@ describe("staleness (§7 / §9 AS item 15)", () => {
       ownerAuth(ownerToken),
     );
     expect(response.status).toBe(409);
+  });
+});
+
+describe("a review with an unreadable end date", () => {
+  it("is not turned into access with no end when no lifetime applies; approval is refused", async () => {
+    const { sessionId, ownerToken, digest } = await openSessionAndReview();
+    // A restored or damaged session: the end is present but not a time.
+    sessions.get(sessionId)!.grant_expires_at = "not-a-date";
+    // The owner opens the review again. No lifetime is configured here, so
+    // there is nothing fresh to put in its place: the end must stay as it is.
+    const reviewed = await app.request(
+      `/pdpp/v1/authorize/${sessionId}/review`,
+      { headers: ownerAuth(ownerToken) },
+    );
+    expect(reviewed.status).toBe(200);
+    expect(sessions.get(sessionId)!.grant_expires_at).toBe("not-a-date");
+    const approved = await post(
+      `/pdpp/v1/authorize/${sessionId}/approve`,
+      { review_digest: digest },
+      ownerAuth(ownerToken),
+    );
+    expect(approved.status).toBe(409);
+    expect(await approved.json()).toMatchObject({ error: "stale_review" });
   });
 });
 
@@ -493,11 +546,69 @@ describe("§9 AS item 20 — refresh reuse burns the family", () => {
 });
 
 describe("§9 AS item 5 — Source validation failures map to RFC 9396", () => {
+  it.each(["", "   "])("rejects blank client_display.name %j", async (name) => {
+    const body = selectionBody() as Record<string, unknown>;
+    body.client_display = { name };
+    const response = await post("/pdpp/v1/authorize", body);
+    expect(response.status).toBe(400);
+    expect((await response.json()).error_description).toMatch(/name/i);
+  });
+
+  it("rejects client_display without a name", async () => {
+    const body = selectionBody() as Record<string, unknown>;
+    body.client_display = {};
+    const response = await post("/pdpp/v1/authorize", body);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: "invalid_request" });
+  });
+
+  it.each(
+    [
+      "client_display.uri",
+      "client_display.logo_uri",
+      "client_display.policy_uri",
+      "client_display.tos_uri",
+    ].flatMap((field) =>
+      [42, {}, [], null, "", "  "].map((value) => [field, value] as const),
+    ),
+  )("rejects invalid %s value %j", async (field, value) => {
+    const body = selectionBody() as Record<string, unknown>;
+    const clientDisplay = { name: "Concert Finder" } as Record<string, unknown>;
+    clientDisplay[field.split(".")[1]!] = value;
+    body.client_display = clientDisplay;
+    const response = await post("/pdpp/v1/authorize", body);
+    expect(response.status).toBe(400);
+    expect((await response.json()).error_description).toMatch(
+      /client_display/i,
+    );
+  });
+
+  it("accepts a name and valid client display URLs", async () => {
+    const body = selectionBody() as Record<string, unknown>;
+    body.client_display = {
+      name: "Concert Finder",
+      uri: "https://app.example/",
+      logo_uri: "https://app.example/logo.png",
+      policy_uri: "https://app.example/privacy",
+      tos_uri: "https://app.example/terms",
+    };
+    expect((await post("/pdpp/v1/authorize", body)).status).toBe(201);
+  });
+
+  it("returns 400 when client_display.name is not a string", async () => {
+    const body = selectionBody() as Record<string, unknown>;
+    body.client_display = { name: 42 };
+    const response = await post("/pdpp/v1/authorize", body);
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: "invalid_request" });
+  });
+
   it("returns invalid_authorization_details for both streams and preset", async () => {
     const response = await post(
       "/pdpp/v1/authorize",
       selectionBody({
-        streams: [{ name: "top_artists" }],
+        streams: [{ name: "top_artists", fields: ["*"] }],
         selection_preset: "anything",
       }),
     );
@@ -514,19 +625,100 @@ describe("§9 AS item 5 — Source validation failures map to RFC 9396", () => {
     expect((await response.json()).error).toBe("invalid_authorization_details");
   });
 
-  it("rejects an unknown source with no retained snapshot", async () => {
+  // spec-core L1220: whether a source is accepted for this owner is protected
+  // owner state, so an unaccepted source is not public invalidity. The
+  // session opens as for any request, review refuses, and the client sees
+  // only the owner-decline `access_denied` (AS items 2, 52).
+  it("defers an unknown source with no retained snapshot to review", async () => {
+    const NOPE = "https://registry.pdpp.dev/connectors/nope";
+    const ownerToken = tokens.issueOwnerToken({
+      subjectId: OWNER,
+      sourceId: NOPE,
+    }).access_token;
+    const response = await post(
+      "/pdpp/v1/authorize",
+      selectionBody({ source: { id: NOPE } }),
+      ownerAuth(ownerToken),
+    );
+    expect(response.status).toBe(201);
+    const { session_id } = (await response.json()) as { session_id: string };
+    const reviewed = await app.request(
+      `/pdpp/v1/authorize/${session_id}/review`,
+      { headers: ownerAuth(ownerToken) },
+    );
+    expect(reviewed.status).toBe(403);
+    expect((await reviewed.json()).error).toBe("access_denied");
+    const denied = await post(
+      `/pdpp/v1/authorize/${session_id}/deny`,
+      {},
+      ownerAuth(ownerToken),
+    );
+    expect(denied.status).toBe(200);
+    const { redirect_uri } = (await denied.json()) as { redirect_uri: string };
+    expect(redirect_uri).toBe(`${REDIRECT}?error=access_denied&state=xyz`);
+  });
+
+  it.each([
+    { fields: ["never_declared"] },
+    { fields: ["genres"] },
+    { time_range: { since: "2026-01-01", until: "2026-02-01" } },
+  ])(
+    "defers an owner-dependent invalid minimum until protected review (%j)",
+    async (minimum) => {
+      const headers = ownerAuth(sourceOwnerToken());
+      const pending = await post(
+        "/pdpp/v1/authorize",
+        selectionBody({
+          streams: [
+            {
+              name: "top_artists",
+              fields: ["name"],
+              necessity: "required",
+              minimum,
+            },
+          ],
+        }),
+        headers,
+      );
+      expect(pending.status).toBe(201);
+      const { session_id } = (await pending.json()) as { session_id: string };
+      const reviewed = await app.request(
+        `/pdpp/v1/authorize/${session_id}/review`,
+        { headers },
+      );
+      expect(reviewed.status).toBe(403);
+      expect((await reviewed.json()).error).toBe("access_denied");
+
+      const denied = await post(
+        `/pdpp/v1/authorize/${session_id}/deny`,
+        {},
+        headers,
+      );
+      expect(denied.status).toBe(200);
+      const { redirect_uri } = (await denied.json()) as {
+        redirect_uri: string;
+      };
+      expect(redirect_uri).toBe(`${REDIRECT}?error=access_denied&state=xyz`);
+    },
+  );
+
+  it("refuses an owner token scoped to a different source", async () => {
     const response = await post(
       "/pdpp/v1/authorize",
       selectionBody({
         source: { id: "https://registry.pdpp.dev/connectors/nope" },
       }),
     );
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(403);
+    expect((await response.json()).error).toBe("access_denied");
   });
 });
 
-describe("§9 AS item 17 — PDPP-Version negotiation", () => {
-  it("returns 400 unsupported_version for a version it does not implement", async () => {
+describe("§8 API versioning — the AS does not negotiate PDPP-Version", () => {
+  // spec-core §8: PDPP-Version "does not negotiate OAuth authorization, token,
+  // revocation, introspection, or grant lifecycle endpoints"; §9 AS item 17
+  // is "Not used".
+  it("ignores a PDPP-Version field on an AS request, even an unknown one", async () => {
     const response = await app.request("/pdpp/v1/authorize", {
       method: "POST",
       headers: {
@@ -535,25 +727,25 @@ describe("§9 AS item 17 — PDPP-Version negotiation", () => {
       },
       body: JSON.stringify(selectionBody()),
     });
-    expect(response.status).toBe(400);
-    expect((await response.json()).error).toBe("unsupported_version");
+    expect(response.status).not.toBe(400);
   });
 
-  it("echoes the selected version on a response", async () => {
-    const response = await post("/pdpp/v1/authorize", selectionBody());
-    expect(response.headers.get("pdpp-version")).toBe(PDPP_API_VERSION);
-  });
-
-  it("accepts an absent version header and uses the current stable version", async () => {
+  it("does not echo PDPP-Version on AS responses", async () => {
     const response = await post("/pdpp/v1/authorize", selectionBody());
     expect(response.status).toBe(201);
+    expect(response.headers.get("pdpp-version")).toBeNull();
   });
 });
 
 describe("§9 AS item 14 — AI training consent over the wire", () => {
   it("refuses approval without the explicit flag", async () => {
     const { sessionId, ownerToken, digest } = await openSessionAndReview(
-      selectionBody({ purpose_code: "https://pdpp.dev/purpose/ai_training" }),
+      // The withdrawn code (spec-core L3233) is outside Appendix A, so it
+      // needs a purpose_description (AS item 6).
+      selectionBody({
+        purpose_code: "https://pdpp.dev/purpose/ai_training",
+        purpose_description: "Train a recommendation model",
+      }),
     );
     const response = await post(
       `/pdpp/v1/authorize/${sessionId}/approve`,
@@ -566,7 +758,12 @@ describe("§9 AS item 14 — AI training consent over the wire", () => {
 
   it("issues with the explicit flag", async () => {
     const { sessionId, ownerToken, digest } = await openSessionAndReview(
-      selectionBody({ purpose_code: "https://pdpp.dev/purpose/ai_training" }),
+      // The withdrawn code (spec-core L3233) is outside Appendix A, so it
+      // needs a purpose_description (AS item 6).
+      selectionBody({
+        purpose_code: "https://pdpp.dev/purpose/ai_training",
+        purpose_description: "Train a recommendation model",
+      }),
     );
     const response = await post(
       `/pdpp/v1/authorize/${sessionId}/approve`,
@@ -696,6 +893,42 @@ describe("approval persistence failure (session/grant/code atomicity)", () => {
   });
 });
 
+describe("recording the authorization attempt", () => {
+  it("answers a body canonical JSON cannot represent with the standard invalid-request reply", async () => {
+    // JSON.parse turns 1e999 into Infinity, which has no canonical form.
+    const raw = `${JSON.stringify(selectionBody()).slice(0, -1)},"extra":1e999}`;
+    const response = await app.request("/pdpp/v1/authorize", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...ownerAuth(scopedOwnerToken()),
+      },
+      body: raw,
+    });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: "invalid_request" });
+  });
+
+  it("answers a failed attempt write with a retryable error, not an unhandled 500", async () => {
+    store.recordAuthorizationAttempt = (() => {
+      throw new Error("simulated disk failure at /secret/path/auth.db");
+    }) as typeof store.recordAuthorizationAttempt;
+    const response = await post(
+      "/pdpp/v1/authorize",
+      selectionBody(),
+      ownerAuth(scopedOwnerToken()),
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get("retry-after")).not.toBeNull();
+    const text = await response.text();
+    expect(JSON.parse(text)).toMatchObject({
+      error: "temporarily_unavailable",
+    });
+    expect(text).not.toContain("secret");
+    expect(text).not.toContain("simulated");
+  });
+});
+
 describe("the consent review model the UI renders", () => {
   it("emits the four semantic categories separately", async () => {
     const ownerToken = scopedOwnerToken();
@@ -735,7 +968,7 @@ describe("the consent review model the UI renders", () => {
     const ownerToken = scopedOwnerToken();
     const created = await post(
       "/pdpp/v1/authorize",
-      selectionBody({ streams: [{ name: "*" }] }),
+      selectionBody({ streams: [{ name: "*", fields: ["*"] }] }),
     );
     const { session_id } = (await created.json()) as { session_id: string };
     const reviewed = await app.request(
@@ -866,6 +1099,29 @@ describe("existing_grants — the review lists this client's active grants", () 
     ]);
     expect(entry).not.toHaveProperty("review_digest");
     expect(entry).not.toHaveProperty("consent_evidence");
+  });
+
+  it("does not list a persisted pre-lock grant as an existing grant (AS item 21)", async () => {
+    // This seed has no required_fields: the shape a pre-lock build stored.
+    seedGrant({
+      grantId: "grant_prelock_1",
+      clientId: "music_recommendations",
+    });
+    const ownerToken = scopedOwnerToken();
+    const created = await post("/pdpp/v1/authorize", selectionBody());
+    const { session_id } = (await created.json()) as { session_id: string };
+    const reviewed = await app.request(
+      `/pdpp/v1/authorize/${session_id}/review`,
+      { headers: ownerAuth(ownerToken) },
+    );
+    expect(reviewed.status).toBe(200);
+    const body = (await reviewed.json()) as {
+      review: { existing_grants?: Array<{ grant_id: string }> };
+    };
+    // An empty list is omitted from the review model.
+    expect(
+      (body.review.existing_grants ?? []).map((g) => g.grant_id),
+    ).not.toContain("grant_prelock_1");
   });
 
   it("keeps approval behavior unchanged when existing grants are present", async () => {
@@ -1112,6 +1368,27 @@ describe("owner-token exchange", () => {
     expect(response.status).toBe(401);
   });
 
+  it("re-reads held connections only for a request that passed the owner proof and body checks", async () => {
+    authenticatedSubject = null;
+    expect((await post("/pdpp/v1/owner/token", ownerTokenBody())).status).toBe(
+      401,
+    );
+    authenticatedSubject = OWNER;
+    expect(
+      (
+        await post("/pdpp/v1/owner/token", {
+          source_id: SOURCE_ID,
+          instance_id: [OWNER_INSTANCE],
+        })
+      ).status,
+    ).toBe(400);
+    expect(refreshes).toBe(0);
+    expect((await post("/pdpp/v1/owner/token", ownerTokenBody())).status).toBe(
+      200,
+    );
+    expect(refreshes).toBe(1);
+  });
+
   it("accepts Desktop instance selectors but rejects malformed values", async () => {
     const missing = await post("/pdpp/v1/owner/token", {
       source_id: SOURCE_ID,
@@ -1282,17 +1559,41 @@ describe("§6 — instance choice over the wire", () => {
 describe("owner instance ceiling — a scoped owner token stays inside its instances", () => {
   const ACCOUNT_B = "spotify-account-b";
 
-  it("refuses to open an authorization that explicitly names an instance outside the token", async () => {
+  // spec-core L1220: instance handles and their eligibility are protected
+  // owner state, so an out-of-ceiling handle no longer changes what
+  // /authorize returns. The session opens, review refuses for the owner, and
+  // the handle is never resolved, counted or shown.
+  it("never resolves an instance outside the token named at /authorize", async () => {
     eligible = [OWNER_INSTANCE, ACCOUNT_B];
+    const ownerToken = scopedOwnerToken();
     const response = await post(
       "/pdpp/v1/authorize",
       selectionBody({
-        streams: [{ name: "top_artists", instance_ids: [ACCOUNT_B] }],
+        streams: [
+          {
+            name: "top_artists",
+            fields: ["*"],
+            instance_ids: [ACCOUNT_B],
+          },
+        ],
       }),
-      ownerAuth(scopedOwnerToken()),
+      ownerAuth(ownerToken),
     );
-    expect(response.status).toBe(403);
-    expect((await response.json()).error).toBe("access_denied");
+    expect(response.status).toBe(201);
+    const { session_id } = (await response.json()) as { session_id: string };
+    const reviewed = await app.request(
+      `/pdpp/v1/authorize/${session_id}/review`,
+      { headers: ownerAuth(ownerToken) },
+    );
+    expect(reviewed.status).toBe(403);
+    expect((await reviewed.json()).error).toBe("access_denied");
+    const approved = await post(
+      `/pdpp/v1/authorize/${session_id}/approve`,
+      { review_digest: "x" },
+      ownerAuth(ownerToken),
+    );
+    expect(approved.status).toBe(403);
+    expect(store.listGrantsForSubject(OWNER)).toHaveLength(0);
   });
 
   it("refuses an instance choice outside the token at review, and never shows it", async () => {
@@ -1384,7 +1685,13 @@ describe("owner instance ceiling — a scoped owner token stays inside its insta
     const created = await post(
       "/pdpp/v1/authorize",
       selectionBody({
-        streams: [{ name: "top_artists", instance_ids: [ACCOUNT_B] }],
+        streams: [
+          {
+            name: "top_artists",
+            fields: ["*"],
+            instance_ids: [ACCOUNT_B],
+          },
+        ],
       }),
       ownerAuth(source),
     );
@@ -1413,7 +1720,13 @@ describe("owner instance ceiling — a scoped owner token stays inside its insta
     const ownerToken = scopedOwnerToken();
     const { sessionId, digest } = await openSessionAndReview(
       selectionBody({
-        streams: [{ name: "top_artists", instance_ids: [OWNER_INSTANCE] }],
+        streams: [
+          {
+            name: "top_artists",
+            fields: ["*"],
+            instance_ids: [OWNER_INSTANCE],
+          },
+        ],
       }),
       ownerToken,
     );
@@ -1460,7 +1773,14 @@ describe("owner instance ceiling — a scoped owner token stays inside its insta
       selectionBody(),
       ownerAuth(emptyToken),
     );
-    expect(response.status).toBe(403);
+    // Deferred (L1220): the session opens, review refuses, nothing issues.
+    expect(response.status).toBe(201);
+    const { session_id } = (await response.json()) as { session_id: string };
+    const reviewed = await app.request(
+      `/pdpp/v1/authorize/${session_id}/review`,
+      { headers: ownerAuth(emptyToken) },
+    );
+    expect(reviewed.status).toBe(403);
   });
 });
 
@@ -1550,6 +1870,8 @@ describe("GET /grants — the owner's own grants, with status", () => {
     expiresAt?: string;
     accessMode?: "continuous" | "single_use";
     revoked?: boolean;
+    /** Persist the grant as a pre-lock build left it (no required_fields). */
+    preLock?: boolean;
   }) {
     const subjectId = overrides.subjectId ?? OWNER;
     const grant = {
@@ -1568,6 +1890,7 @@ describe("GET /grants — the owner's own grants, with status", () => {
           name: "top_artists",
           instance_ids: ["spotify-account-a"],
           fields: ["id", "name"],
+          ...(!overrides.preLock && { required_fields: ["id"] }),
         },
       ],
     };
@@ -1605,6 +1928,20 @@ describe("GET /grants — the owner's own grants, with status", () => {
       headers: token ? ownerAuth(token) : {},
     });
   }
+
+  it("lists a persisted pre-lock grant as requires_fresh_consent (AS item 21)", async () => {
+    seedGrant({
+      grantId: "grant_prelock",
+      clientId: "music_recommendations",
+      preLock: true,
+    });
+    const response = await listGrants(scopedOwnerToken());
+    expect(response.status).toBe(200);
+    const { grants } = (await response.json()) as { grants: Listed[] };
+    expect(grants.find((g) => g.grant_id === "grant_prelock")?.status).toBe(
+      "requires_fresh_consent",
+    );
+  });
 
   it("lists the owner's grants with each one's status, newest first", async () => {
     seedGrant({
@@ -1779,5 +2116,87 @@ describe("GET /grants — the owner's own grants, with status", () => {
     ]) {
       expect(raw).not.toContain(secret);
     }
+  });
+});
+
+describe("confidential clients — a registered secret gates the token endpoint", () => {
+  async function codeFor() {
+    const { sessionId, ownerToken, digest } = await openSessionAndReview();
+    const approved = await post(
+      `/pdpp/v1/authorize/${sessionId}/approve`,
+      { review_digest: digest },
+      ownerAuth(ownerToken),
+    );
+    const { redirect_uri } = (await approved.json()) as {
+      redirect_uri: string;
+    };
+    return new URL(redirect_uri).searchParams.get("code")!;
+  }
+  const redeem = (
+    code: string,
+    extra: Record<string, string> = {},
+    headers = {},
+  ) =>
+    postForm(
+      "/pdpp/v1/token",
+      {
+        grant_type: "authorization_code",
+        code,
+        client_id: "music_recommendations",
+        redirect_uri: REDIRECT,
+        code_verifier: VERIFIER,
+        ...extra,
+      },
+      headers,
+    );
+
+  it("rejects redemption with no or a wrong secret, without burning the code", async () => {
+    registeredSecret = "s3cret-value";
+    const code = await codeFor();
+    const missing = await redeem(code);
+    expect(missing.status).toBe(401);
+    expect((await missing.json()).error).toBe("invalid_client");
+    const wrong = await redeem(code, { client_secret: "nope" });
+    expect(wrong.status).toBe(401);
+    // The code survived both failed authentications.
+    const ok = await redeem(code, { client_secret: "s3cret-value" });
+    expect(ok.status).toBe(200);
+  });
+
+  it("accepts HTTP Basic client authentication", async () => {
+    registeredSecret = "s3cret-value";
+    const code = await codeFor();
+    const basic = Buffer.from("music_recommendations:s3cret-value").toString(
+      "base64",
+    );
+    const ok = await redeem(code, {}, { authorization: `Basic ${basic}` });
+    expect(ok.status).toBe(200);
+  });
+
+  it("requires the secret on refresh too", async () => {
+    registeredSecret = "s3cret-value";
+    const code = await codeFor();
+    const issued = (await (
+      await redeem(code, { client_secret: "s3cret-value" })
+    ).json()) as { refresh_token: string };
+    const missing = await postForm("/pdpp/v1/token", {
+      grant_type: "refresh_token",
+      refresh_token: issued.refresh_token,
+    });
+    expect(missing.status).toBe(401);
+    const ok = await postForm("/pdpp/v1/token", {
+      grant_type: "refresh_token",
+      refresh_token: issued.refresh_token,
+      client_id: "music_recommendations",
+      client_secret: "s3cret-value",
+    });
+    expect(ok.status).toBe(200);
+  });
+
+  it("rejects a secret presented by a public client", async () => {
+    const code = await codeFor();
+    const response = await redeem(code, { client_secret: "unverifiable" });
+    expect(response.status).toBe(401);
+    expect((await response.json()).error).toBe("invalid_client");
   });
 });

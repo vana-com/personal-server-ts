@@ -5,6 +5,8 @@ export interface ByteBudget {
   readonly signal?: AbortSignal;
   readonly remaining: number;
   readonly remainingMilliseconds?: number;
+  /** `false`: what arrives is charged, and the contiguous copy of it is not. */
+  readonly chargesCopy?: false;
   charge(bytes?: number): void;
   /** Book an already-completed host receipt even when its deadline expired. */
   recordSpent(bytes: number): void;
@@ -102,9 +104,11 @@ export async function readBoundedResponse(
   response: Response,
   budget: ByteBudget,
 ): Promise<Uint8Array> {
-  budget.charge();
   const body = response.body;
-  if (!body) return new Uint8Array();
+  if (!body) {
+    budget.charge();
+    return new Uint8Array();
+  }
   const reader = body.getReader();
   const abort = () => {
     void reader.cancel(budget.signal?.reason).catch(() => {});
@@ -117,7 +121,10 @@ export async function readBoundedResponse(
       length !== null &&
       (!/^\d+$/.test(length) || Number(length) > budget.remaining)
     )
-      budget.charge(budget.remaining + 1);
+      // Above the rest, so this throws. A budget may report the length.
+      budget.charge(
+        /^\d+$/.test(length) ? Number(length) : budget.remaining + 1,
+      );
     const chunks: Uint8Array[] = [];
     let size = 0;
     while (true) {
@@ -129,7 +136,7 @@ export async function readBoundedResponse(
       chunks.push(value);
     }
     // Charge the contiguous copy as well as the incoming chunks.
-    budget.charge(size);
+    if (budget.chargesCopy !== false) budget.charge(size);
     const bytes = new Uint8Array(size);
     let offset = 0;
     for (const chunk of chunks) {

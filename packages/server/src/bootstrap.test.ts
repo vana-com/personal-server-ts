@@ -575,12 +575,11 @@ describe("createServer", () => {
       dataDir: join(tempDir, "data"),
     });
 
-    // /health exposes the owner address
-    const res = await ctx.app.request("/health");
-    const body = await res.json();
-    expect(body.owner?.toLowerCase()).toBe(
-      "0x2ac93684679a5bda03c6160def908cdb8d46792f",
-    );
+    const owner = "0x2ac93684679a5bda03c6160def908cdb8d46792f";
+    expect(ctx.serverOwner?.toLowerCase()).toBe(owner);
+    // /health withholds it from a public caller.
+    const health = await (await ctx.app.request("/health")).text();
+    expect(health.toLowerCase()).not.toContain(owner);
 
     await ctx.cleanup();
     vi.unstubAllEnvs();
@@ -596,8 +595,7 @@ describe("createServer", () => {
       ownerSignature: knownSig,
     });
 
-    const body = await (await ctx.app.request("/health")).json();
-    const nodeOwner = body.owner as `0x${string}`;
+    const nodeOwner = ctx.serverOwner as `0x${string}`;
 
     // PS-Lite started with ownerAddress verifies the same signature.
     const liteOwner = await resolvePsLiteOwner({

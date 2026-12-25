@@ -1,5 +1,6 @@
 export {
   buildChallenge,
+  resolvePaymentTerms,
   encodePaymentHeader,
   generateRecordId,
   nextPaymentNonce,

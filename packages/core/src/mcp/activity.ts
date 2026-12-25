@@ -55,6 +55,7 @@ function generateId(): string {
 export class McpActivityRecorder {
   private readonly _events: McpActivityEvent[] = [];
   private readonly _maxEvents: number;
+  private readonly _startedMonotonic = new WeakMap<McpActivityEvent, number>();
 
   constructor(maxEvents = DEFAULT_MAX_EVENTS) {
     this._maxEvents = maxEvents;
@@ -67,6 +68,7 @@ export class McpActivityRecorder {
     queryPreview?: string;
   }): string {
     const id = generateId();
+    const startedMonotonic = performance.now();
     const event: McpActivityEvent = {
       id,
       tool: params.tool,
@@ -93,6 +95,7 @@ export class McpActivityRecorder {
         this._events.shift();
       }
     }
+    this._startedMonotonic.set(event, startedMonotonic);
     this._events.push(event);
     console.info(`[mcp-activity] start id=${id} tool=${params.tool}`);
     return id;
@@ -139,7 +142,10 @@ export class McpActivityRecorder {
     const event = this._events.find((e) => e.id === id);
     if (!event) return;
     const finishedAt = new Date().toISOString();
-    const durationMs = Date.parse(finishedAt) - Date.parse(event.startedAt);
+    const finishedMonotonic = performance.now();
+    const startedMonotonic =
+      this._startedMonotonic.get(event) ?? finishedMonotonic;
+    const durationMs = Math.round(finishedMonotonic - startedMonotonic);
     event.status = result.status;
     event.phase = "response_ready";
     event.finishedAt = finishedAt;

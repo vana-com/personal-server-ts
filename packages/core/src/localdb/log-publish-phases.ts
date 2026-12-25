@@ -1,15 +1,12 @@
 import type { LocalSyncDeps } from "./deps.js";
+import type { LogPublicationTiming, SqlDriver } from "./driver.js";
 
 /**
  * One interval of a log publish: when it began (from the start of the publish)
  * and how long it took. Phases may overlap, so their `ms` need not add up to the
  * publish's total, and `atMs` shows which ones ran side by side.
  */
-export interface PublishPhase {
-  readonly name: string;
-  readonly atMs: number;
-  readonly ms: number;
-}
+type PublishPhase = LogPublicationTiming["phases"][number];
 
 /** The phases of one `publishLog` call, in the order they finished. */
 export interface PhaseClock {
@@ -52,17 +49,36 @@ export function openPhases(deps: Pick<LocalSyncDeps, "now">): PhaseClock {
  * journey reads where the time went. A publish with nothing to send (a quiet
  * poll) logs nothing: it would add a line per connection every cycle.
  */
+export function beginPublishDiagnostic(db: SqlDriver) {
+  try {
+    return db.beginLogPublication?.();
+  } catch {
+    // A diagnostic must not fail a publication.
+    return undefined;
+  }
+}
+
 export function logPublishPhases(
   deps: Pick<LocalSyncDeps, "logger">,
   connectionId: string,
   clock: PhaseClock,
+  diagnose?: (timing: LogPublicationTiming | null) => void,
 ): void {
-  if (
-    !clock.ran("segment-put") &&
-    !clock.ran("attachments") &&
-    !clock.ran("registry-commit")
-  )
+  const sent =
+    clock.ran("segment-put") ||
+    clock.ran("attachments") ||
+    clock.ran("registry-commit");
+  if (diagnose) {
+    try {
+      diagnose(
+        sent ? { totalMs: clock.totalMs(), phases: clock.phases } : null,
+      );
+    } catch {
+      // Diagnostics are best effort.
+    }
     return;
+  }
+  if (!sent) return;
   deps.logger.info(
     {
       connectionId,

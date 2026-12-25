@@ -96,6 +96,8 @@ export interface DataRouteDeps {
    * builder-side payment signing.
    */
   paymentEnabled?: boolean;
+  /** See `PersonalServerDataApiDeps.cloudStorageOff`. */
+  cloudStorageOff?: () => boolean;
   ownAppAccountUrl?: string;
   accessLogWriter: AccessLogWriter;
   readFulfillmentReporter?: PersonalServerReadFulfillmentReporter;
@@ -454,6 +456,7 @@ export function dataRoutes(deps: DataRouteDeps): Hono {
         gatewayConfig: deps.gatewayConfig,
         gatewayUrl: deps.gatewayUrl,
         paymentEnabled: deps.paymentEnabled,
+        cloudStorageOff: deps.cloudStorageOff,
         ownAppAccountUrl: deps.ownAppAccountUrl,
         lineageGateway: deps.lineageGateway,
         onDataWritten: deps.onDataWritten,

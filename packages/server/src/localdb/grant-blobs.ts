@@ -21,33 +21,50 @@ export async function grantBlobStore(input: {
   blobId: string;
   declarations: StreamDeclarationRegistry;
   ownerInstances: string[];
+  /** The streams the stream-sync database holds for an owner connection. */
+  heldStreamsOf?: (instance: string) => readonly string[];
 }): Promise<BlobReadStore> {
   const { local, link, context, blobId, declarations } = input;
   const query = local.recordsFor(link);
   const rows: PdppStoredRecord[] = [];
+  const ownerInstances = input.ownerInstances.filter(
+    (i) => !context.instanceIds || context.instanceIds.includes(i),
+  );
   const streams =
     context.tokenKind === "owner"
-      ? declarations.list().map((d) => d.name)
+      ? [
+          ...declarations.list().map((d) => d.name),
+          // A held stream no retained declaration describes is still readable.
+          ...ownerInstances.flatMap((i) => input.heldStreamsOf?.(i) ?? []),
+        ]
       : (context.grant?.streams ?? []).map((s) => s.name);
   for (const stream of new Set(streams)) {
-    const declaration = declarations.get(
-      stream,
-      context.sourceId ?? context.grant?.source.id,
-    );
+    const sourceId = context.sourceId ?? context.grant?.source.id;
+    const declaration = declarations.get(stream, sourceId);
+    // Per connection, the same declaration lookup the records route uses.
+    const declared =
+      context.tokenKind === "owner"
+        ? ownerInstances.filter(
+            (i) => declaration || declarations.forInstance?.(i, stream),
+          )
+        : [];
     let scope;
     try {
-      scope = resolveReadScope(context, stream, declaration);
+      scope = resolveReadScope(
+        context,
+        stream,
+        declaration ??
+          (declared.length > 0
+            ? declarations.forInstance?.(declared[0]!, stream)
+            : undefined),
+      );
     } catch {
       continue;
     }
     if (context.tokenKind !== "owner" && !scope.fields?.includes("blob_ref"))
       continue;
     const instances =
-      context.tokenKind === "owner"
-        ? input.ownerInstances.filter(
-            (i) => !context.instanceIds || context.instanceIds.includes(i),
-          )
-        : scope.instanceIds;
+      context.tokenKind === "owner" ? declared : scope.instanceIds;
     for (const instance of instances) {
       for await (const row of query.streamRecords(instance, stream)) {
         const data = JSON.parse(row.body) as Record<string, unknown>;

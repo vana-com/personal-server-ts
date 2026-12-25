@@ -1,7 +1,7 @@
 // The changed keys of a window, read a page at a time, are the keys the one
 // grouped query named: each key once, at its last eligible change, in the
-// order of those changes. That query is the oracle here; the paged read
-// replaces it so a publish round no longer reads every key of the stream.
+// order of those changes, with the current body's UTF-8 size on each key.
+// The oracle groups the whole window and measures the bodies in JavaScript.
 import { afterEach, describe, expect, it } from "vitest";
 import {
   openLocalDb,
@@ -34,15 +34,30 @@ function rng(seed: number) {
   return { int: (n: number) => Math.floor(next() * n) };
 }
 
+const encoder = new TextEncoder();
+
 async function oracle(db: SqlDriver, stream: string, from: number, to: number) {
-  const rows = await db.query<{ pk_hash: string; seq: number }>(
-    `SELECT pk_hash, MAX(seq) AS seq FROM record_changes
-      WHERE connection_id = ? AND stream = ? AND seq > ? AND seq <= ?
-        AND ${ELIGIBLE_CHANGE}
-      GROUP BY pk_hash ORDER BY MAX(seq)`,
-    ["c", stream, from, to],
+  const rows = await db.query<{
+    pk_hash: string;
+    seq: number;
+    body: string | null;
+  }>(
+    `WITH changed AS (
+       SELECT pk_hash, MAX(seq) AS seq FROM record_changes
+       WHERE connection_id = ? AND stream = ? AND seq > ? AND seq <= ?
+         AND ${ELIGIBLE_CHANGE}
+       GROUP BY pk_hash
+     )
+     SELECT changed.pk_hash, changed.seq, r.body FROM changed
+       LEFT JOIN records r ON r.connection_id = ? AND r.stream = ? AND r.pk_hash = changed.pk_hash
+     ORDER BY changed.seq`,
+    ["c", stream, from, to, "c", stream],
   );
-  return rows.map((row) => ({ pk: row.pk_hash, seq: row.seq }));
+  return rows.map(({ pk_hash, seq, body }) => ({
+    pk: pk_hash,
+    seq,
+    bodyBytes: body === null ? 0 : encoder.encode(body).length,
+  }));
 }
 
 let pages = 0;
@@ -82,6 +97,31 @@ describe("changedKeyPages is the grouped query, a page at a time", () => {
       ]);
       const rows = 2000 + r.int(2500);
       const keys = 40 + r.int(1500);
+      // Some keys hold multibyte bodies in this stream, in another stream,
+      // or in another connection. Older records have no cached byte count.
+      await db.batch(
+        Array.from({ length: keys }, (_, key) => {
+          const body = JSON.stringify({ text: "水🐟".repeat(1 + (key % 7)) });
+          const hash = `h${String(key).padStart(5, "0")}`;
+          return {
+            sql: `INSERT INTO records(connection_id, stream, pk_hash, record_key, stamp_o, stamp_r, body, body_sha256, body_bytes)
+                  VALUES (?, ?, ?, ?, 4, 'r4', ?, 'fixture', ?)`,
+            params: [
+              key % 5 === 0 ? "other" : "c",
+              sName(key % 3),
+              hash,
+              hash,
+              body,
+              key % 2 === 0 ? encoder.encode(body).length : null,
+            ],
+          };
+        }),
+      );
+      // The fixture inserts also log changes. Test the generated window only.
+      const [fixture] = await db.query<{ last: number }>(
+        "SELECT MAX(seq) AS last FROM record_changes",
+      );
+      const first = fixture!.last;
       const statements = Array.from({ length: rows }, () => {
         const run = `r${1 + r.int(4)}`;
         return {
@@ -98,18 +138,30 @@ describe("changedKeyPages is the grouped query, a page at a time", () => {
         };
       });
       await db.batch(statements);
-      const last = rows;
-      for (const [from, to] of [
-        [0, last],
-        [Math.floor(last / 3), last],
-        [Math.floor(last / 4), Math.floor((3 * last) / 4)],
-        [last, last],
+      for (const [start, end] of [
+        [0, rows],
+        [Math.floor(rows / 3), rows],
+        [Math.floor(rows / 4), Math.floor((3 * rows) / 4)],
+        [rows, rows],
       ] as const)
         for (const stream of ["s0", "s1", "s2"]) {
+          const from = first + start;
+          const to = first + end;
           const expected = await oracle(db, stream, from, to);
-          expect(await paged(db, stream, from, to), `seed ${seed}`).toEqual(
-            expected,
-          );
+          if (start === 0) {
+            expect(
+              expected.some(({ bodyBytes }) => bodyBytes > 0),
+              `seed ${seed} ${stream}`,
+            ).toBe(true);
+            expect(
+              expected.some(({ bodyBytes }) => bodyBytes === 0),
+              `seed ${seed} ${stream}`,
+            ).toBe(true);
+          }
+          expect(
+            await paged(db, stream, from, to),
+            `seed ${seed} ${stream}`,
+          ).toEqual(expected);
           expect(await hasChangedKeys(db, "c", stream, from, to)).toBe(
             expected.length > 0,
           );

@@ -38,7 +38,9 @@ it("merges a full collection from a stale local log basis without deleting the o
       basis_data_hash: row.head_data_hash,
     })),
   );
-  expect(w.gateway.calls).toEqual([]);
+  // The save asks one thing of the registry: whether the log moved, so an end
+  // that a newer connector version refuses is not reported as saved.
+  expect(w.gateway.calls).toEqual([{ kind: "read", scope: LOG }]);
   const commits = vi.spyOn(a.deps.registry, "postBatch");
   await a.sync.publish();
   expect(commits.mock.calls[0]?.[0]).toMatchObject({

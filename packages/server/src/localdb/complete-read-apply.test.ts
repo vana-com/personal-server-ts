@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { COMPLETE_PAGE_SIZE } from "../../../core/src/localdb/complete-read.js";
 import { PartialViewMoved } from "../../../core/src/localdb/partial-read.js";
 import { createRecordQuery } from "../../../core/src/localdb/query.js";
-import { createLocalResolver } from "../../../core/src/localdb/resolve.js";
+import { createLocalResolver } from "../../../core/src/localdb/device-resolve.js";
 import {
   CONNECTOR,
   closeWorldDrivers,

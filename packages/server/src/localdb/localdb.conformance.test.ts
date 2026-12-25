@@ -6,6 +6,8 @@ import {
   type SqlDriver,
 } from "@opendatalabs/personal-server-ts-core/localdb";
 import { runDriverConformance } from "@opendatalabs/personal-server-ts-core/localdb/conformance";
+import { openLocalDb } from "../../../core/src/localdb/open.js";
+import { submitBatch } from "../../../core/src/localdb/driver.js";
 import { openBetterSqlite3 } from "./better-sqlite3-driver.js";
 import { openSqlite3Cli } from "./sqlite3-cli-driver.test-utils.js";
 
@@ -53,6 +55,42 @@ describe.each(rows)("local database on %s", (row, factory) => {
   });
 
   runDriverConformance(makeDriver, { fresh });
+
+  it("rolls back the cursor and prior records from an overtaken durable apply", async () => {
+    const db = await openLocalDb(await fresh(), {
+      owner: "0xabc",
+      network: "test",
+      deviceId: "apply-recovery",
+    });
+    await db.batch([
+      {
+        sql: "INSERT INTO records(connection_id,stream,pk_hash,record_key,stamp_o,stamp_r,body,body_sha256) VALUES ('c','s','hash','k',1,'r','original','body')",
+      },
+      { sql: "INSERT INTO log_state VALUES ('c',2,0,'[]',NULL)" },
+    ]);
+
+    await expect(
+      submitBatch(
+        db,
+        [
+          { sql: "DELETE FROM records WHERE connection_id='c'" },
+          { sql: "UPDATE log_state SET position=3 WHERE connection_id='c'" },
+        ],
+        Object.assign(() => {}, {
+          afterCommit() {
+            throw new Error("overtaken apply");
+          },
+        }),
+      ),
+    ).rejects.toThrow("overtaken apply");
+
+    expect(await db.query("SELECT record_key,body FROM records")).toEqual([
+      { record_key: "k", body: "original" },
+    ]);
+    expect(await db.query("SELECT position FROM log_state")).toEqual([
+      { position: 2 },
+    ]);
+  });
 });
 
 describe("connection queue", () => {

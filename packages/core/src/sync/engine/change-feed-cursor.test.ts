@@ -392,10 +392,15 @@ describe("a cycle in flight when an answer with a new epoch's cursor arrives", (
   it("the next request holds the new cursor, and `since` is never a position of the old epoch", async () => {
     const { gateway, cycle, manager } = managed();
     manager.start();
-    await flush(); // the first answer's poke runs a cycle, which finishes
+    await flush();
+    // The startup pass began before the gateway returned a position. Its
+    // first answer must start a follow-up even as the startup pass finishes.
+    expect(cycle).toHaveBeenCalledTimes(2);
     const settled = mintCursor(EPOCH_A, 5);
-    expect(gateway.requests[1]).toMatchObject({ after: settled });
-    expect(gateway.requests[1]!.since).toBe(settled);
+    expect(gateway.requests[1]).toMatchObject({
+      after: settled,
+      since: settled,
+    });
 
     // A write starts a pass that does not finish until the test says so.
     let release!: () => void;

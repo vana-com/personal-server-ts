@@ -127,6 +127,13 @@ describe("parseEndRequest", () => {
     expect(parseEndRequest(body, ["items"])).toBe(body);
   });
 
+  it("accepts an empty or declared finished list", () => {
+    for (const finished of [[], ["items"]]) {
+      const withFinished = { ...body, finished };
+      expect(parseEndRequest(withFinished, ["items"])).toBe(withFinished);
+    }
+  });
+
   it.each([
     [
       "the old outcome body",
@@ -148,6 +155,9 @@ describe("parseEndRequest", () => {
     ["checkpoints as a list", { ...body, checkpoints: [] }],
     ["no lastBatch", { ...body, lastBatch: undefined }],
     ["proven streams not strings", { ...body, provenFullStreams: [1] }],
+    ["finished not a list", { ...body, finished: "items" }],
+    ["finished with an undeclared stream", { ...body, finished: ["other"] }],
+    ["finished with a duplicate", { ...body, finished: ["items", "items"] }],
   ])("refuses %s", (_, bad) => {
     expect(() => parseEndRequest(bad, ["items"])).toThrow(
       expect.objectContaining({ code: "invalid_request" }),
@@ -172,5 +182,101 @@ describe("partial retry", () => {
     );
     expect(plan.outcome).toBe("partial");
     expect(plan.covered).toEqual(["a"]);
+  });
+});
+
+describe("raw-v1 natural stream completion", () => {
+  const clean = observe({}, "A");
+  const old: RunFinishInput = {
+    finish: "completed",
+    streams: {
+      A: { ...clean, sourceAnswered: false },
+      B: { ...clean, sourceAnswered: true },
+    },
+    checkpoints: { A: "next-a", B: "next-b" },
+  };
+  const declared = {
+    A: { mode: "full_refresh", coverageStrategy: "full_inventory" },
+    B: { mode: "incremental" },
+  } as const;
+
+  it("preserves the old coverage rule when finished is absent", () => {
+    expect(planRunFinish(old, declared, "raw-v1")).toMatchObject({
+      outcome: "partial",
+      covered: ["B"],
+      provenFull: [],
+      candidate: { B: "next-b" },
+    });
+  });
+
+  it("uses the natural end, not the covered claim, without making whole proof", () => {
+    expect(
+      planRunFinish({ ...old, finished: ["A"] }, declared, "raw-v1"),
+    ).toMatchObject({
+      outcome: "partial",
+      covered: ["A"],
+      provenFull: [],
+      candidate: { A: "next-a" },
+      streamStatus: { A: "succeeded", B: "held" },
+    });
+  });
+
+  it("does not give an empty stream new replacement authority after failed DONE", () => {
+    const failed: RunFinishInput = {
+      finish: "certified_failed_done",
+      streams: { A: clean, B: { ...clean, failedInDone: true } },
+      checkpoints: { A: "next-a" },
+      provenFullStreams: ["A"],
+    };
+    expect(planRunFinish(failed, declared, "raw-v1").provenFull).toEqual([]);
+    expect(
+      planRunFinish({ ...failed, finished: ["A"] }, declared, "raw-v1"),
+    ).toMatchObject({
+      outcome: "partial",
+      covered: ["A"],
+      provenFull: [],
+      candidate: {},
+    });
+    expect(
+      planRunFinish(
+        {
+          ...failed,
+          streams: { ...failed.streams, A: { ...clean, liveRecord: true } },
+          finished: ["A"],
+        },
+        declared,
+        "raw-v1",
+      ).provenFull,
+    ).toEqual(["A"]);
+  });
+
+  it("treats an explicitly empty list as none finished", () => {
+    expect(
+      planRunFinish({ ...old, finished: [] }, declared, "raw-v1"),
+    ).toMatchObject({ covered: [], provenFull: [], candidate: {} });
+  });
+
+  it.each<Partial<StreamObservation>>([
+    { detailGap: "retryable" },
+    { detailGap: "fatal" },
+    { retryableSkip: true },
+    { otherSkip: true },
+    { preflightExclusion: true },
+    { invalidDetailCoverage: true },
+    { failedInDone: true },
+  ])("holds a finished stream with %j", (blocker) => {
+    const one = { ...clean, ...blocker, explicitDelete: true };
+    expect(
+      planRunFinish(
+        { ...old, streams: { A: one, B: clean }, finished: ["A", "B"] },
+        declared,
+        "raw-v1",
+      ),
+    ).toMatchObject({
+      covered: ["B"],
+      provenFull: [],
+      candidate: { B: "next-b" },
+      streamStatus: { A: "held", B: "succeeded" },
+    });
   });
 });

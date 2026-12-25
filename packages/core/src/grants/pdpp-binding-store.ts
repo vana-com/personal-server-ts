@@ -30,6 +30,7 @@
 import { InvalidSignatureError } from "../errors/catalog.js";
 
 import {
+  copyPdppGrantBinding,
   isValidGrantVersion,
   samePermission,
   type ChainPermissionRef,
@@ -141,26 +142,35 @@ export function createInMemoryPdppGrantBindingStore(): PdppGrantBindingStore {
 
       assertWritableGrantVersion(binding);
 
-      const key = permissionKey(binding.permission);
+      const retained = copyPdppGrantBinding(binding);
+      const key = permissionKey(retained.permission);
       const list = byPermission.get(key) ?? [];
-      list.push(binding);
+      list.push(retained);
       byPermission.set(key, list);
-      byGrantId.set(binding.pdppGrantId, binding);
+      byGrantId.set(retained.pdppGrantId, retained);
     },
 
     getByPdppGrantId(pdppGrantId: string): PdppGrantBinding | null {
-      return byGrantId.get(pdppGrantId) ?? null;
+      const binding = byGrantId.get(pdppGrantId);
+      return binding ? copyPdppGrantBinding(binding) : null;
     },
 
     getBindingsForPermission(
       permission: ChainPermissionRef,
     ): PdppGrantBinding[] {
       const list = byPermission.get(permissionKey(permission)) ?? [];
-      return [...list].sort(
-        (a, b) =>
-          a.boundAt.localeCompare(b.boundAt) ||
-          a.pdppGrantId.localeCompare(b.pdppGrantId),
-      );
+      // ISO 8601 offsets can make string order differ from time order.
+      return list
+        .map((binding) => {
+          const time = Date.parse(binding.boundAt);
+          return { binding, time: Number.isFinite(time) ? time : Infinity };
+        })
+        .sort(
+          (a, b) =>
+            a.time - b.time ||
+            a.binding.pdppGrantId.localeCompare(b.binding.pdppGrantId),
+        )
+        .map(({ binding }) => copyPdppGrantBinding(binding));
     },
   };
 }

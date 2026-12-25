@@ -15,14 +15,24 @@
  * authority over this source" are different questions.
  */
 
-import { createHash } from "node:crypto";
-import { isIP } from "node:net";
+// The npm alias keeps this dialect separate from legacy validators using Ajv 6.
+import { Ajv2020 } from "ajv2020/dist/2020.js";
+import { sha256Hex } from "./crypto.js";
 import type {
   DeclarationSnapshot,
   DeclaredDisplay,
+  DeclaredView,
+  DeclaredFieldDisplay,
   SourceKind,
 } from "./types.js";
 import { MAX_DECLARATION_BYTES } from "./declaration-limits.js";
+import {
+  isWellFormedLanguageTag,
+  validateLanguageMap,
+  type LanguageMap,
+} from "./language.js";
+import { declaredTimeType } from "./time.js";
+import { isPrivateAddressError } from "./declaration-fetch-errors.js";
 
 export { MAX_DECLARATION_BYTES };
 export const MAX_REDIRECTS = 3;
@@ -73,16 +83,16 @@ export interface DeclarationTrustPolicy {
 /**
  * Private, loopback, link-local, and unique-local ranges. Checked against
  * address *literals* in the URL. A hostname that resolves into these ranges is
- * a DNS-rebinding concern the fetch layer must also handle; we reject the
- * literal form here and keep the redirect chain bounded so a rebind has a much
- * smaller window to work in.
+ * a DNS-rebinding concern; the literal form is rejected here, and the
+ * resolved address is checked and pinned per connection attempt in
+ * declaration-pinned-fetch.ts.
  */
 function isPrivateAddressLiteral(host: string): boolean {
-  const bare =
-    host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+  // WHATWG URL supplies canonical dotted IPv4 and bracketed IPv6.
+  const bracketed = host.startsWith("[") && host.endsWith("]");
+  const bare = bracketed ? host.slice(1, -1) : host;
 
-  const version = isIP(bare);
-  if (version === 4) {
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(bare)) {
     const parts = bare.split(".").map(Number);
     const [a, b] = parts;
     if (a === 10 || a === 127 || a === 0) return true;
@@ -92,7 +102,7 @@ function isPrivateAddressLiteral(host: string): boolean {
     if (a === 169 && b === 254) return true;
     return false;
   }
-  if (version === 6) {
+  if (bracketed) {
     const lower = bare.toLowerCase();
     if (lower === "::1" || lower === "::") return true;
     // fc00::/7 unique-local, fe80::/10 link-local.
@@ -283,7 +293,38 @@ function metaValidateSchema(schema: unknown): string | null {
     return `schema declares $schema '${String(dialect)}', but §5 fixes the dialect at ${SCHEMA_DIALECT}`;
   }
 
-  return findRemoteReference(schema);
+  const remote = findRemoteReference(schema);
+  if (remote) return remote;
+
+  // The dialect and reference checks alone accept a schema whose own
+  // keywords are ill-typed — `maxProperties: "2"`, a numeric `title` — a
+  // shape no consumer can interpret the same way twice. Meta-validate
+  // against the draft 2020-12 metaschema itself, which fixes the type of
+  // every known keyword, recursively through subschemas. `strict: false`
+  // keeps unknown keywords and formats as annotations, matching record
+  // validation, so an extension keyword is not a refusal. A fresh instance
+  // lets separate declarations reuse the same `$id`.
+  const ajv = new Ajv2020({
+    allErrors: false,
+    strict: false,
+    validateFormats: false,
+  });
+  let valid: boolean;
+  try {
+    valid = ajv.validateSchema(schema) === true;
+  } catch (err) {
+    return `schema is not a valid draft 2020-12 schema: ${
+      err instanceof Error ? err.message : String(err)
+    }`;
+  }
+  if (!valid) {
+    const [error] = ajv.errors ?? [];
+    const where = error?.instancePath ? ` at ${error.instancePath}` : "";
+    return `schema is not a valid draft 2020-12 schema${where}: ${
+      error?.message ?? "does not match the metaschema"
+    }`;
+  }
+  return null;
 }
 
 /**
@@ -432,7 +473,7 @@ function findInvalidSchemaMediaType(node: unknown): string | null {
 }
 
 export function computeDeclarationDigest(body: string): string {
-  return createHash("sha256").update(body, "utf8").digest("hex");
+  return sha256Hex(body);
 }
 
 interface RawDeclarationDocument {
@@ -455,14 +496,240 @@ interface RawDeclarationDocument {
  */
 function readDeclaredDisplay(
   value: unknown,
+  defaultLanguage: string | undefined,
 ): { display: DeclaredDisplay } | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const { label, detail } = value as { label?: unknown; detail?: unknown };
+  const labelMap = asLanguageMap(label);
+  const detailMap = asLanguageMap(detail);
+  // A language map's plain projection is its `default_language` version
+  // (spec-core L857 requires that key), so readers that predate language maps
+  // keep a string to render. The AS chooses the rendered version itself.
+  const labelText = labelMap
+    ? defaultVersion(labelMap, defaultLanguage)
+    : label;
+  const detailText = detailMap
+    ? defaultVersion(detailMap, defaultLanguage)
+    : detail;
+  const fieldDisplay = readDeclaredFieldDisplay(
+    (value as { fields?: unknown }).fields,
+    defaultLanguage,
+  );
   const display: DeclaredDisplay = {
-    ...(typeof label === "string" && label.length > 0 && { label }),
-    ...(typeof detail === "string" && detail.length > 0 && { detail }),
+    ...(typeof labelText === "string" &&
+      labelText.length > 0 && { label: labelText }),
+    ...(typeof detailText === "string" &&
+      detailText.length > 0 && { detail: detailText }),
+    ...(labelMap && { label_map: labelMap }),
+    ...(detailMap && { detail_map: detailMap }),
+    ...(fieldDisplay && { fields: fieldDisplay }),
   };
   return Object.keys(display).length > 0 ? { display } : undefined;
+}
+
+/**
+ * §5 `streams[].display.fields`, projected like `label` / `detail`: each
+ * entry's plain member holds the plain string or the default-language version
+ * of a map, and the map is kept for the AS's language choice. Key validity is
+ * checked in `parseDeclaration`, where the stream's field list is known.
+ */
+function readDeclaredFieldDisplay(
+  value: unknown,
+  defaultLanguage: string | undefined,
+): Record<string, DeclaredFieldDisplay> | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return undefined;
+  const out: Record<string, DeclaredFieldDisplay> = {};
+  for (const [field, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) continue;
+    const { label, meaning } = raw as { label?: unknown; meaning?: unknown };
+    const labelMap = asLanguageMap(label);
+    const meaningMap = asLanguageMap(meaning);
+    const labelText = labelMap
+      ? defaultVersion(labelMap, defaultLanguage)
+      : label;
+    const meaningText = meaningMap
+      ? defaultVersion(meaningMap, defaultLanguage)
+      : meaning;
+    const entry: DeclaredFieldDisplay = {
+      ...(typeof labelText === "string" &&
+        labelText.length > 0 && { label: labelText }),
+      ...(labelMap && { label_map: labelMap }),
+      ...(typeof meaningText === "string" &&
+        meaningText.length > 0 && { meaning: meaningText }),
+      ...(meaningMap && { meaning_map: meaningMap }),
+    };
+    if (Object.keys(entry).length > 0) out[field] = entry;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * §5 `streams[].views`, projected onto `DeclaredView`: the declaration keys
+ * each view by `id`, which becomes the view's `name` (a legacy `name` is
+ * accepted too). Entries without a usable identifier or field list are
+ * dropped rather than kept as views no request could resolve — keeping one
+ * would turn a malformed declaration entry into a crash at lookup time.
+ * Absence stays absence, like `display`.
+ */
+function readDeclaredViews(
+  value: unknown,
+): { views: DeclaredView[] } | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const views: DeclaredView[] = [];
+  for (const raw of value) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const { id, name, label, fields } = raw as {
+      id?: unknown;
+      name?: unknown;
+      label?: unknown;
+      fields?: unknown;
+    };
+    const viewName =
+      typeof id === "string" && id.length > 0
+        ? id
+        : typeof name === "string" && name.length > 0
+          ? name
+          : undefined;
+    if (viewName === undefined || !Array.isArray(fields)) continue;
+    if (!fields.every((f) => typeof f === "string")) continue;
+    const retainedLabel =
+      typeof label === "string" ? label : asLanguageMap(label);
+    views.push({
+      name: viewName,
+      fields: fields as string[],
+      ...(retainedLabel !== undefined && { label: retainedLabel }),
+    });
+  }
+  return views.length > 0 ? { views } : undefined;
+}
+
+/** A value that passed `validateDisplayLanguages` as a language map. */
+function asLanguageMap(value: unknown): LanguageMap | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as LanguageMap)
+    : undefined;
+}
+
+/** The map version whose key matches `default_language` without regard to case. */
+function defaultVersion(
+  map: LanguageMap,
+  defaultLanguage: string | undefined,
+): string | undefined {
+  if (defaultLanguage === undefined) return undefined;
+  const key = Object.keys(map).find(
+    (k) => k.toLowerCase() === defaultLanguage.toLowerCase(),
+  );
+  return key === undefined ? undefined : map[key];
+}
+
+/**
+ * spec-core L834 "Display text languages", enforced at acceptance (AS item 22):
+ * "The AS MUST reject a declaration that breaks a structural or language-tag
+ * rule in this section."
+ *
+ * Checks every localizable display value L836 lists — `display.name`,
+ * `selection_presets[].label`, `streams[].description`,
+ * `streams[].display.label` / `.detail`, each `streams[].display.fields`
+ * entry's `label` / `meaning`, and `streams[].views[].label` (plus the
+ * internal top-level `views[].label`) — is a plain string or a well-formed
+ * language map, that `display.default_language` is a well-formed tag, that it
+ * is present when any map is, and that every map has a key matching it
+ * without regard to case. Runs on the raw document, before projection.
+ */
+function validateDisplayLanguages(doc: Record<string, unknown>): string | null {
+  const values: Array<[string, unknown]> = [];
+  const display = doc.display;
+  let defaultLanguage: unknown;
+  if (typeof display === "object" && display !== null) {
+    const d = display as Record<string, unknown>;
+    if (d.name !== undefined) values.push(["display.name", d.name]);
+    defaultLanguage = d.default_language;
+  }
+  if (Array.isArray(doc.selection_presets)) {
+    for (const preset of doc.selection_presets as Record<string, unknown>[]) {
+      if (preset && preset.label !== undefined)
+        values.push([
+          `selection_presets[${String(preset.name ?? preset.id)}].label`,
+          preset.label,
+        ]);
+    }
+  }
+  if (Array.isArray(doc.views)) {
+    for (const view of doc.views as Record<string, unknown>[]) {
+      if (view && view.label !== undefined)
+        values.push([
+          `views[${String(view.name ?? view.id)}].label`,
+          view.label,
+        ]);
+    }
+  }
+  if (Array.isArray(doc.streams)) {
+    for (const raw of doc.streams as Record<string, unknown>[]) {
+      if (!raw || typeof raw !== "object") continue;
+      const name = String(raw.name);
+      if (raw.description !== undefined)
+        values.push([`streams[${name}].description`, raw.description]);
+      const sd = raw.display;
+      if (typeof sd === "object" && sd !== null) {
+        const sdo = sd as Record<string, unknown>;
+        if (sdo.label !== undefined)
+          values.push([`streams[${name}].display.label`, sdo.label]);
+        if (sdo.detail !== undefined)
+          values.push([`streams[${name}].display.detail`, sdo.detail]);
+        const fields = sdo.fields;
+        if (typeof fields === "object" && fields !== null) {
+          for (const [field, entry] of Object.entries(
+            fields as Record<string, unknown>,
+          )) {
+            if (typeof entry !== "object" || entry === null) continue;
+            const e = entry as Record<string, unknown>;
+            if (e.label !== undefined)
+              values.push([
+                `streams[${name}].display.fields.${field}.label`,
+                e.label,
+              ]);
+            if (e.meaning !== undefined)
+              values.push([
+                `streams[${name}].display.fields.${field}.meaning`,
+                e.meaning,
+              ]);
+          }
+        }
+      }
+      if (Array.isArray(raw.views)) {
+        for (const view of raw.views as Record<string, unknown>[]) {
+          if (view && view.label !== undefined)
+            values.push([
+              `streams[${name}].views[${String(view.id ?? view.name)}].label`,
+              view.label,
+            ]);
+        }
+      }
+    }
+  }
+
+  if (
+    defaultLanguage !== undefined &&
+    !isWellFormedLanguageTag(defaultLanguage)
+  )
+    return `display.default_language '${String(defaultLanguage)}' is not a well-formed BCP 47 language tag`;
+
+  let anyMap = false;
+  for (const [path, value] of values) {
+    if (typeof value === "string") continue;
+    const problem = validateLanguageMap(value);
+    if (problem) return `${path}: ${problem}`;
+    anyMap = true;
+    if (typeof defaultLanguage === "string") {
+      const folded = defaultLanguage.toLowerCase();
+      if (!Object.keys(value as object).some((k) => k.toLowerCase() === folded))
+        return `${path}: language map has no key matching display.default_language '${defaultLanguage}'`;
+    }
+  }
+  if (anyMap && defaultLanguage === undefined)
+    return "display.default_language is required when any display value is a language map";
+  return null;
 }
 
 /**
@@ -520,6 +787,28 @@ export function parseDeclaration(
   // their digest are untouched — `digest` above is computed over `body`
   // exactly as retrieved, which is the property that proves a producer read
   // the same bytes the owner consented against.
+  // AS item 22 / spec-core L857: language maps and `display.default_language`
+  // are checked on the document as authored, before projection.
+  if (typeof doc === "object" && doc !== null && !Array.isArray(doc)) {
+    const languageProblem = validateDisplayLanguages(
+      doc as unknown as Record<string, unknown>,
+    );
+    if (languageProblem) {
+      return {
+        ok: false,
+        failure: { code: "invalid_document", message: languageProblem },
+      };
+    }
+  }
+  const rawDisplay = (doc as { display?: unknown } | null)?.display;
+  const defaultLanguage =
+    typeof rawDisplay === "object" &&
+    rawDisplay !== null &&
+    typeof (rawDisplay as { default_language?: unknown }).default_language ===
+      "string"
+      ? (rawDisplay as { default_language: string }).default_language
+      : undefined;
+
   doc = normalizeNormativeDeclaration(doc);
 
   if (typeof doc.source_id !== "string" || doc.source_id.length === 0) {
@@ -577,6 +866,38 @@ export function parseDeclaration(
     };
   }
 
+  // Source-level views are a legacy fallback for any stream without a
+  // matching local view. Retain both supported aliases as lookup does.
+  const sourceViews: DeclaredView[] = Array.isArray(doc.views)
+    ? doc.views.flatMap((raw: unknown) => {
+        if (typeof raw !== "object" || raw === null) return [];
+        const {
+          id: rawId,
+          name: rawName,
+          fields,
+          ...metadata
+        } = raw as Record<string, unknown>;
+        const id =
+          typeof rawId === "string" && rawId.length > 0 ? rawId : undefined;
+        const name =
+          typeof rawName === "string" && rawName.length > 0 ? rawName : id;
+        if (
+          !name ||
+          !Array.isArray(fields) ||
+          !fields.every((field) => typeof field === "string")
+        ) {
+          return [];
+        }
+        return [
+          {
+            ...metadata,
+            name,
+            ...(id === undefined ? {} : { id }),
+            fields: fields as string[],
+          },
+        ];
+      })
+    : [];
   const streams = [];
   const seenStreams = new Set<string>();
   for (const raw of doc.streams) {
@@ -614,6 +935,24 @@ export function parseDeclaration(
     const requiredFields = Array.isArray(s.required_fields)
       ? (s.required_fields as string[])
       : [];
+    // §7: a grant's required_fields is a set of unique names (StreamGrant
+    // table) frozen from this floor. A schema declaration cannot repeat one
+    // (meta-validation refuses a non-unique root `required`), but the flat
+    // shape carries the floor as a plain list and skips meta-validation, so
+    // refuse a repeat here rather than issue a grant the owner approved and
+    // no client can use.
+    const repeated = requiredFields.filter(
+      (f, i) => requiredFields.indexOf(f) !== i,
+    );
+    if (repeated.length > 0) {
+      return {
+        ok: false,
+        failure: {
+          code: "invalid_document",
+          message: `stream '${s.name}' lists a required field more than once: ${[...new Set(repeated)].join(", ")}`,
+        },
+      };
+    }
     const missing = requiredFields.filter((f) => !fields.includes(f));
     if (missing.length > 0) {
       return {
@@ -681,6 +1020,18 @@ export function parseDeclaration(
     // Absence stays legal — §5: "Streams that cannot define a stable
     // `consent_time_field` simply omit it."
     if (
+      s.consent_time_field !== undefined &&
+      typeof s.consent_time_field !== "string"
+    ) {
+      return {
+        ok: false,
+        failure: {
+          code: "invalid_document",
+          message: `stream '${s.name}' declares a non-string consent_time_field`,
+        },
+      };
+    }
+    if (
       typeof s.consent_time_field === "string" &&
       !fields.includes(s.consent_time_field)
     ) {
@@ -691,6 +1042,113 @@ export function parseDeclaration(
           message: `stream '${s.name}' names consent_time_field '${s.consent_time_field}', which its schema does not declare`,
         },
       };
+    }
+
+    // Naming a declared field is not enough: the field must actually hold
+    // dates or date-times, or a `time_range` bound is evaluated against
+    // values that cannot be ordered against it. Only checked when a schema
+    // is present — the internal flat shape carries a field list and no
+    // property definitions to check a format against (cf. the schema
+    // meta-validation below).
+    if (
+      typeof s.consent_time_field === "string" &&
+      s.schema !== undefined &&
+      declaredTimeType({
+        consent_time_field: s.consent_time_field,
+        schema: s.schema as Record<string, unknown>,
+      }) === undefined
+    ) {
+      return {
+        ok: false,
+        failure: {
+          code: "invalid_document",
+          message: `stream '${s.name}' names consent_time_field '${s.consent_time_field}', which is not declared as a string with format date or date-time`,
+        },
+      };
+    }
+
+    // §5 `streams[].consent_time_content_may_exceed`: "The AS MUST reject a
+    // non-boolean value." (AS item 27.)
+    if (
+      s.consent_time_content_may_exceed !== undefined &&
+      typeof s.consent_time_content_may_exceed !== "boolean"
+    ) {
+      return {
+        ok: false,
+        failure: {
+          code: "invalid_document",
+          message: `stream '${s.name}' declares a non-boolean consent_time_content_may_exceed`,
+        },
+      };
+    }
+
+    // §5 `display.fields`: "Each key MUST name a top-level field declared in
+    // `streams[].schema`, and the AS MUST reject a declaration with any other
+    // key." An entry that is not an object has no `label` / `meaning` to read.
+    const rawFieldDisplay =
+      typeof s.display === "object" && s.display !== null
+        ? (s.display as { fields?: unknown }).fields
+        : undefined;
+    if (rawFieldDisplay !== undefined) {
+      if (
+        typeof rawFieldDisplay !== "object" ||
+        rawFieldDisplay === null ||
+        Array.isArray(rawFieldDisplay)
+      ) {
+        return {
+          ok: false,
+          failure: {
+            code: "invalid_document",
+            message: `stream '${s.name}' display.fields is not an object`,
+          },
+        };
+      }
+      for (const [key, entry] of Object.entries(
+        rawFieldDisplay as Record<string, unknown>,
+      )) {
+        if (!fields.includes(key))
+          return {
+            ok: false,
+            failure: {
+              code: "invalid_document",
+              message: `stream '${s.name}' display.fields names '${key}', which its schema does not declare`,
+            },
+          };
+        if (typeof entry !== "object" || entry === null || Array.isArray(entry))
+          return {
+            ok: false,
+            failure: {
+              code: "invalid_document",
+              message: `stream '${s.name}' display.fields.${key} is not an object`,
+            },
+          };
+      }
+    }
+
+    // A view is a named field set composed from fields declared in the
+    // stream schema. Refuse a view naming an absent field rather than
+    // dropping it silently: admission would build consent and grants around
+    // a field that does not exist and hide the publisher's mistake. Checked
+    // against `fields` for the same reason as primary_key/cursor_field
+    // above — it is the schema-properties projection for a normative
+    // document and the flat shape's field list, so one check covers both.
+    // Only views readDeclaredViews would keep (usable id/name and a string
+    // field list) are checked; unusable entries stay dropped as before.
+    // Source-level views are checked once, against the whole source, after
+    // this loop: each applies to a stream through the fields that stream
+    // declares (expandedRequestFields, stream-declarations.ts).
+    const declaredViews = readDeclaredViews(s.views)?.views ?? [];
+    for (const view of declaredViews) {
+      const undeclared = view.fields.filter((f) => !fields.includes(f));
+      if (undeclared.length > 0) {
+        return {
+          ok: false,
+          failure: {
+            code: "invalid_document",
+            message: `stream '${s.name}' view '${view.name}' names fields its schema does not declare: ${undeclared.join(", ")}`,
+          },
+        };
+      }
     }
 
     // §5: meta-validate the embedded schema before accepting the declaration.
@@ -714,6 +1172,29 @@ export function parseDeclaration(
     // every consumer uses to decide how to interpret fetched bytes, so one no
     // registry defines means each client guesses differently — and the guess
     // is frozen into the document the owner's consent is written against.
+    if (s.schema !== null && typeof s.schema === "object") {
+      const properties = (s.schema as { properties?: unknown }).properties;
+      if (
+        properties !== null &&
+        typeof properties === "object" &&
+        !Array.isArray(properties)
+      ) {
+        const names = new Set(Object.keys(properties));
+        if (
+          fields.length !== names.size ||
+          new Set(fields).size !== names.size ||
+          fields.some((name) => !names.has(name))
+        ) {
+          return {
+            ok: false,
+            failure: {
+              code: "invalid_document",
+              message: `stream '${s.name}' fields do not match schema.properties`,
+            },
+          };
+        }
+      }
+    }
     const mediaTypeProblem = findInvalidBlobMediaType(s);
     if (mediaTypeProblem) {
       return {
@@ -755,30 +1236,84 @@ export function parseDeclaration(
       // print a blank label where it must fall back to the stream name.
       ...(typeof s.description === "string" &&
         s.description.length > 0 && { description: s.description }),
-      ...(readDeclaredDisplay(s.display) ?? {}),
+      // L836: a description authored as a language map keeps its
+      // default-language version as the plain member, for existing readers.
+      ...(asLanguageMap(s.description) && {
+        description_map: asLanguageMap(s.description),
+        ...(defaultVersion(asLanguageMap(s.description)!, defaultLanguage) !==
+          undefined && {
+          description: defaultVersion(
+            asLanguageMap(s.description)!,
+            defaultLanguage,
+          ),
+        }),
+      }),
+      ...(readDeclaredDisplay(s.display, defaultLanguage) ?? {}),
       ...(typeof s.semantics === "string" && {
         semantics: s.semantics as "mutable_state" | "append_only",
       }),
       ...(typeof s.consent_time_field === "string" && {
         consent_time_field: s.consent_time_field,
       }),
+      ...(typeof s.consent_time_content_may_exceed === "boolean" && {
+        consent_time_content_may_exceed: s.consent_time_content_may_exceed,
+      }),
+      ...(typeof s.cursor_field === "string" && {
+        cursor_field: s.cursor_field,
+      }),
       primary_key: s.primary_key as string[],
       // Carried verbatim from the normative declaration so §8 metadata can
-      // report record shape and selection capability without a second lookup.
+      // report record shape, selection and query capability, and declared
+      // relationships without a second lookup.
       ...(typeof s.schema === "object" && s.schema !== null
         ? { schema: s.schema as Record<string, unknown> }
         : {}),
       ...(typeof s.selection === "object" && s.selection !== null
         ? { selection: s.selection as Record<string, unknown> }
         : {}),
+      // §5 `streams[].views`: kept on the stream that declares them.
+      // Dropping them left a preset expansion naming such a view refused
+      // at review as an undefined view, even though the declaration the
+      // owner consented to defines it.
+      ...(readDeclaredViews(s.views) ?? {}),
+      ...(typeof s.query === "object" &&
+      s.query !== null &&
+      !Array.isArray(s.query)
+        ? { query: s.query as Record<string, unknown> }
+        : {}),
+      ...(Array.isArray(s.relationships)
+        ? { relationships: s.relationships as unknown[] }
+        : {}),
     });
+  }
+
+  // A source-level view is a legacy fallback that applies to each stream
+  // through the fields that stream declares: consent expands it per stream
+  // (selection.ts expandedRequestFields) and owner metadata filters it per
+  // stream (stream-declarations.ts). A stream lacking some of its fields is
+  // therefore not an error, but a view naming a field that no stream of the
+  // source declares can never be received, so the declaration is refused
+  // rather than letting consent be built around a field that does not exist.
+  const sourceFields = new Set(streams.flatMap((stream) => stream.fields));
+  for (const view of sourceViews) {
+    const undeclared = view.fields.filter((f) => !sourceFields.has(f));
+    if (undeclared.length > 0) {
+      return {
+        ok: false,
+        failure: {
+          code: "invalid_document",
+          message: `view '${view.name}' names fields no stream declares: ${undeclared.join(", ")}`,
+        },
+      };
+    }
   }
 
   // §6: a preset naming the same stream twice makes the declaration invalid.
   // That is a declaration-acceptance failure, not deferred to issuance.
   const presets = Array.isArray(doc.selection_presets)
     ? (doc.selection_presets as Array<{
-        name: string;
+        id?: string;
+        name?: string;
         streams: Array<{ name: string }>;
       }>)
     : undefined;
@@ -791,7 +1326,7 @@ export function parseDeclaration(
             ok: false,
             failure: {
               code: "invalid_document",
-              message: `selection preset '${preset.name}' names stream '${stream.name}' more than once`,
+              message: `selection preset '${preset.id ?? preset.name}' names stream '${stream.name}' more than once`,
             },
           };
         }
@@ -800,8 +1335,17 @@ export function parseDeclaration(
     }
   }
 
-  const sourceDisplayName = (doc as { display?: { name?: unknown } }).display
-    ?.name;
+  const rawSourceName = (doc as { display?: { name?: unknown } }).display?.name;
+  const sourceNameMap = asLanguageMap(rawSourceName);
+  const sourceDisplayName = sourceNameMap
+    ? defaultVersion(sourceNameMap, defaultLanguage)
+    : rawSourceName;
+  const sourceDisplay = {
+    ...(typeof sourceDisplayName === "string" &&
+      sourceDisplayName.length > 0 && { name: sourceDisplayName }),
+    ...(sourceNameMap && { name_map: sourceNameMap }),
+    ...(defaultLanguage !== undefined && { default_language: defaultLanguage }),
+  };
 
   return {
     ok: true,
@@ -814,13 +1358,8 @@ export function parseDeclaration(
       // §5 top-level `display.name`. Only carried when it is a non-empty
       // string: a blank name would outrank the source id in the renderer's
       // fallback chain and put an empty heading on the consent surface.
-      ...(typeof sourceDisplayName === "string" &&
-        sourceDisplayName.length > 0 && {
-          display: { name: sourceDisplayName },
-        }),
-      ...(Array.isArray(doc.views) && {
-        views: doc.views as DeclarationSnapshot["views"],
-      }),
+      ...(Object.keys(sourceDisplay).length > 0 && { display: sourceDisplay }),
+      ...(Array.isArray(doc.views) && { views: sourceViews }),
       ...(presets && {
         selection_presets: presets as DeclarationSnapshot["selection_presets"],
       }),
@@ -843,7 +1382,9 @@ async function readCapped(
   const stream = response.body;
   if (!stream) {
     const buffered = await response.text();
-    return Buffer.byteLength(buffered, "utf8") > limit ? null : buffered;
+    return new TextEncoder().encode(buffered).byteLength > limit
+      ? null
+      : buffered;
   }
 
   const reader = stream.getReader();
@@ -865,10 +1406,16 @@ async function readCapped(
     reader.releaseLock();
   }
 
-  return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString("utf8");
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
 }
 
-/** Injected so tests exercise the bounds without real network access. */
+/** The host supplies the transport; shared PDPP code never opens a connection itself. */
 export type DeclarationFetcher = (
   url: string,
   init: { redirect: "manual"; signal: AbortSignal },
@@ -885,14 +1432,25 @@ export async function retrieveDeclaration(
   url: string,
   expectedSourceId: string,
   policy: DeclarationTrustPolicy,
-  options: { fetcher?: DeclarationFetcher; expectedDigest?: string } = {},
+  options: {
+    fetcher?: DeclarationFetcher;
+    expectedDigest?: string;
+  } = {},
 ): Promise<DeclarationResult> {
-  const fetcher = options.fetcher ?? ((u, init) => fetch(u, init));
-
+  const { fetcher } = options;
   let current = url;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     const problem = checkDeclarationUrl(current, policy);
     if (problem) return { ok: false, failure: problem };
+    if (!fetcher) {
+      return {
+        ok: false,
+        failure: {
+          code: "fetch_failed",
+          message: "Declaration retrieval requires a configured transport",
+        },
+      };
+    }
 
     const controller = new AbortController();
     const timer = setTimeout(
@@ -900,78 +1458,90 @@ export async function retrieveDeclaration(
       DECLARATION_FETCH_TIMEOUT_MS,
     );
 
-    let response: Response;
+    let response: Response | undefined;
     try {
       response = await fetcher(current, {
         redirect: "manual",
         signal: controller.signal,
       });
-    } catch (err) {
-      return {
-        ok: false,
-        failure: {
-          code: "fetch_failed",
-          message: `declaration retrieval failed: ${(err as Error).message}`,
-        },
-      };
-    } finally {
-      clearTimeout(timer);
-    }
 
-    if (response.status >= 300 && response.status < 400) {
-      const location = response.headers.get("location");
-      if (!location) {
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get("location");
+        if (!location) {
+          return {
+            ok: false,
+            failure: {
+              code: "fetch_failed",
+              message: "redirect response carried no Location header",
+            },
+          };
+        }
+        // Resolve relative redirects against the current URL, then re-check.
+        current = new URL(location, current).toString();
+        continue;
+      }
+
+      if (!response.ok) {
         return {
           ok: false,
           failure: {
             code: "fetch_failed",
-            message: "redirect response carried no Location header",
+            message: `declaration retrieval returned HTTP ${response.status}`,
           },
         };
       }
-      // Resolve relative redirects against the current URL, then re-check.
-      current = new URL(location, current).toString();
-      continue;
-    }
 
-    if (!response.ok) {
+      const declaredLength = response.headers.get("content-length");
+      if (declaredLength && Number(declaredLength) > MAX_DECLARATION_BYTES) {
+        return {
+          ok: false,
+          failure: {
+            code: "too_large",
+            message: `declaration exceeds ${MAX_DECLARATION_BYTES} bytes`,
+          },
+        };
+      }
+
+      // Read incrementally and abort the moment the cap is passed. `text()`
+      // would buffer the whole response first, so a host that omits or lies
+      // about Content-Length could make us allocate an unbounded body and only
+      // then be told it was too large — the cap has to bound the allocation, not
+      // just the outcome.
+      const body = await readCapped(response, MAX_DECLARATION_BYTES);
+      if (body === null) {
+        return {
+          ok: false,
+          failure: {
+            code: "too_large",
+            message: `declaration exceeds ${MAX_DECLARATION_BYTES} bytes`,
+          },
+        };
+      }
+
+      return parseDeclaration(body, expectedSourceId, options.expectedDigest);
+    } catch (err) {
+      if (isPrivateAddressError(err)) {
+        return {
+          ok: false,
+          failure: {
+            code: "private_address",
+            message: err instanceof Error ? err.message : String(err),
+          },
+        };
+      }
       return {
         ok: false,
         failure: {
           code: "fetch_failed",
-          message: `declaration retrieval returned HTTP ${response.status}`,
+          message: `declaration retrieval failed: ${err instanceof Error ? err.message : String(err)}`,
         },
       };
+    } finally {
+      clearTimeout(timer);
+      if (response && !response.bodyUsed) {
+        void response.body?.cancel().catch(() => undefined);
+      }
     }
-
-    const declaredLength = response.headers.get("content-length");
-    if (declaredLength && Number(declaredLength) > MAX_DECLARATION_BYTES) {
-      return {
-        ok: false,
-        failure: {
-          code: "too_large",
-          message: `declaration exceeds ${MAX_DECLARATION_BYTES} bytes`,
-        },
-      };
-    }
-
-    // Read incrementally and abort the moment the cap is passed. `text()`
-    // would buffer the whole response first, so a host that omits or lies
-    // about Content-Length could make us allocate an unbounded body and only
-    // then be told it was too large — the cap has to bound the allocation, not
-    // just the outcome.
-    const body = await readCapped(response, MAX_DECLARATION_BYTES);
-    if (body === null) {
-      return {
-        ok: false,
-        failure: {
-          code: "too_large",
-          message: `declaration exceeds ${MAX_DECLARATION_BYTES} bytes`,
-        },
-      };
-    }
-
-    return parseDeclaration(body, expectedSourceId, options.expectedDigest);
   }
 
   return {

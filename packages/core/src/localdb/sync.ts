@@ -1,3 +1,8 @@
+import {
+  createStreamScopeResolver,
+  manifestSourceStreams,
+  type SourceStreamDeclaration,
+} from "../stream-sync-read/scope-resolution.js";
 import type { LegacyRetirePipelinePorts } from "./legacy-retire-pipeline.js";
 import { createAccessActivity } from "../logging/activity-stream.js";
 import { isReservedSystemConnector } from "../policy/reserved-scopes.js";
@@ -14,21 +19,31 @@ import {
   readPublicationStatus,
 } from "./run-receipts.js";
 import { createGrantHistory } from "./query.js";
+import { sourceRecordReader } from "./source-record-reader.js";
 import {
   createLinkedRecordQuery,
   type ConnectionLink,
 } from "./connection-link.js";
 import {
   RunIntakeError,
+  type BeginRequest,
+  type BeginResponse,
   type ResolveArtifact,
   type RunIntake,
 } from "../stream-sync/intake.js";
-import { applyConnection } from "./apply.js";
+import { applyConnection } from "./device-apply.js";
+import { syncBeforeEnd } from "./sync-before-end.js";
+import type { ApplyOutcome } from "./apply.js";
+import {
+  LogObservationChanged,
+  outcomesAreCurrent,
+} from "./log-observation.js";
 import { bootstrapConnections } from "./bootstrap.js";
 import { createBlobStore, type BlobStore } from "./blobs.js";
 import {
   runCycle,
   runPublish,
+  runPublishConnection,
   syncConnection,
   type CycleReport,
   type CycleScope,
@@ -40,6 +55,10 @@ import {
   type ConnectionDeleter,
   type PendingDelete,
 } from "./delete.js";
+import {
+  pendingInterruptedRuns,
+  resolveInterruptedPublication,
+} from "./log-publish-interrupted.js";
 import type { LocalSyncDeps } from "./deps.js";
 import {
   eraseDeletedConnectionLogs,
@@ -47,24 +66,41 @@ import {
   type LogErasurePorts,
 } from "./log-erase.js";
 import { readerOf } from "./driver.js";
+import { commitLocalHeads } from "./local-head-commit.js";
+import { READABLE_STREAM_STATE } from "./local-heads.js";
+import { effectiveControl } from "./read-selection.js";
 import { createLocalHistory, type LocalHistory } from "./history.js";
+import { createCollectionResults } from "./collection-results.js";
 import { createLocalListing, type LocalListing } from "./listing.js";
 import { createRecordQuery, type RecordQuery } from "./query.js";
-import {
-  createLocalResolver,
-  type LocalResolver,
-  type AliasScopes,
-  type AliasTargets,
-} from "./resolve.js";
+import { createLocalResolver } from "./device-resolve.js";
+import type { LocalResolver, AliasScopes, AliasTargets } from "./resolve.js";
 import type { LegacyDeletePorts } from "./legacy-delete.js";
 import {
   createLegacyRetirer,
   type LegacyRetirer,
 } from "./legacy-retire-intent.js";
+import {
+  closeCompactionMaintenance,
+  maintainCompactions,
+} from "./log-compact.js";
+import { logPublicationInFlight } from "./log-publish.js";
 import { onConnectionPurged } from "./purge.js";
-import { ELIGIBLE_CHANGE, PENDING_RUN } from "./publication-work.js";
+import { failedUploads } from "./failed-uploads.js";
+import { pendingSources, UNPUBLISHED_STREAMS } from "./pending-sources.js";
 import { createRunEndStore } from "./run-end.js";
+import { RUN_OWNS_CONNECTION_LIFETIME } from "./run-generation-guard.js";
+import {
+  shareBackgroundWaitBudget,
+  startBackgroundPhase,
+  type BackgroundWaitBudget,
+  type SaveWorkAdmission,
+} from "./save-work-admission.js";
 import { createRunIntakeStore } from "./run-intake.js";
+import {
+  createOwnerRecordDelete,
+  type OwnerRecordDeleteDeps,
+} from "./owner-delete.js";
 
 /**
  * The one facade a host holds for a switched owner's stream sync on the
@@ -85,6 +121,17 @@ export interface LocalSync {
   readonly query: RecordQuery;
   recordsFor(link: ConnectionLink): RecordQuery;
   changesFor(link: ConnectionLink): ReturnType<typeof createGrantHistory>;
+  recordsForSource(
+    input: Parameters<typeof sourceRecordReader>[2],
+  ): ReturnType<typeof sourceRecordReader>;
+  /**
+   * The owner's §8 record delete on this switched account, written as a run
+   * so it reaches every device (owner-delete.ts).
+   */
+  ownerRecordDelete(
+    link: ConnectionLink,
+    artifactDigestFor: OwnerRecordDeleteDeps["artifactDigestFor"],
+  ): ReturnType<typeof createOwnerRecordDelete>;
   readonly history: LocalHistory;
   /** What connections here declare: the one source both hosts read it from. */
   readonly declarations: {
@@ -98,17 +145,28 @@ export interface LocalSync {
     connectors(): Promise<readonly string[]>;
   };
   readonly blobs: BlobStore;
-  hasPendingPublication(): Promise<boolean>;
-  /** `/sync/trigger` and the timer: C.4 order, apply then publish. */
-  cycle(scope?: CycleScope): Promise<CycleReport>;
+  /** The host runs with cloud sync off (`localOnly`): nothing publishes. */
+  readonly localOnly: boolean;
   /**
-   * A save's await: publish what is pending and return when the registry has
-   * committed it (`runPublish`). Apply and the registry listing run in the
-   * next `cycle()`, not here.
+   * With cloud sync off, make what finished runs and imports stored readable
+   * here (`local-heads.ts`). Uses this database alone: no registry, no
+   * storage. Does nothing on a host that syncs, whose publishes do this.
    */
+  commitLocally(): Promise<void>;
+  hasPendingPublication(budget?: BackgroundWaitBudget): Promise<boolean>;
+  /** The sources that still hold data to upload, or with `localOnly` to make readable. */
+  pendingSources(): Promise<readonly string[]>;
+  /** `/sync/trigger` and the timer: C.4 order, apply then publish. */
+  cycle(
+    scope?: CycleScope,
+    budget?: BackgroundWaitBudget,
+  ): Promise<CycleReport>;
+  /** Publish pending work across the account, with a full cycle as fallback. */
   publish(awaited?: readonly string[]): Promise<CycleReport>;
+  /** Publish the connection of a durably ended run. */
+  publishRun(runId: string): Promise<CycleReport>;
   /** Apply remote logs without publishing (download hook). */
-  apply(): Promise<void>;
+  apply(budget?: BackgroundWaitBudget): Promise<void>;
   /**
    * Apply a change delta without the cycle's registry reads, or say that a
    * cycle must run (`applyRegistryDelta`). The host serializes answers and
@@ -118,6 +176,7 @@ export interface LocalSync {
   applyDelta(
     delta: RegistryChangeDelta,
     epochs?: ReadonlyMap<string, number>,
+    budget?: BackgroundWaitBudget,
   ): Promise<DeltaApplyResult>;
   /** `/sync/file/:id`: apply and publish that connection, then read. */
   syncConnection(
@@ -130,10 +189,20 @@ export function createLocalSync(
   deps: LocalSyncDeps,
   options: {
     readonly aliasScopes?: AliasScopes;
+    /** Admission for new account-wide work before taking a connection queue. */
+    readonly saveWorkAdmission?: SaveWorkAdmission;
     readonly aliasTargets?: AliasTargets;
+    readonly streamScopeManifests?: () => readonly string[];
+    readonly streamScopeDeclarations?: readonly SourceStreamDeclaration[];
     /** A file space for the bodies of windowed aliases (`projectAlias`). */
     readonly aliasSpool?: StreamSyncFiles;
     readonly resolveArtifact: ResolveArtifact;
+    /**
+     * Cloud sync is off, so no cycle of this process publishes. A run's end
+     * then commits the run's streams for this device's own readers. The work
+     * stays unpublished: a later start with sync on publishes all of it.
+     */
+    readonly localOnly?: boolean;
     readonly eraseLegacy?: (connector: string) => Promise<void>;
     /**
      * The host's ports for erasing a deleted connection's log objects from
@@ -162,6 +231,15 @@ export function createLocalSync(
     readonly deleteRetryMs?: { readonly first: number; readonly max: number };
   },
 ): LocalSync {
+  const admission = options.saveWorkAdmission;
+  const background = <Result>(
+    work: (accountDeps: LocalSyncDeps) => Promise<Result>,
+    budget?: BackgroundWaitBudget,
+  ): Promise<Result> => {
+    const admit = shareBackgroundWaitBudget(admission?.background, budget);
+    const accountDeps = admit ? { ...deps, admitBackgroundPhase: admit } : deps;
+    return startBackgroundPhase(admit, () => work(accountDeps));
+  };
   const retryFirst = options.deleteRetryMs?.first ?? RESUME_RETRY_FIRST_MS;
   const retryMax = options.deleteRetryMs?.max ?? RESUME_RETRY_MAX_MS;
   let intakeStore: ReturnType<typeof createRunIntakeStore> | undefined;
@@ -203,74 +281,114 @@ export function createLocalSync(
   sweepOnce().catch((error) =>
     deps.logger.warn({ error: String(error) }, "orphaned-run sweep failed"),
   );
+  const localOnly = options.localOnly === true;
+  let localHeadsCommitted = false;
+  let committingLocally: Promise<void> = Promise.resolve();
+  let queuedLocally: Promise<void> | undefined;
+  // One commit at a time. A call made while one waits to start shares it: that
+  // one reads the database after every caller's own write.
+  const commitLocally = (): Promise<void> => {
+    if (!localOnly || closed) return Promise.resolve();
+    if (queuedLocally) return queuedLocally;
+    const commit = committingLocally.then(async () => {
+      queuedLocally = undefined;
+      await commitLocalHeads(deps.db);
+      localHeadsCommitted = true;
+    });
+    queuedLocally = commit;
+    committingLocally = commit.catch(() => undefined);
+    return commit;
+  };
+  // The run's rows are durable whatever happens here, so a failure must not
+  // fail its end: the next end or the next start commits the same heads.
+  const commitEndedRun = () =>
+    commitLocally().catch((error: unknown) =>
+      deps.logger.warn(
+        { error: String(error) },
+        "stream sync: a finished run is stored but could not be made readable",
+      ),
+    );
   const checkRun = async (runId: string) => {
     const binding = bindings.get(runId);
     if (!binding) throw new RunIntakeError("gone");
     await checkBinding(binding);
   };
-  const runIntake: RunIntake = {
-    async begin(runId, req) {
-      if (
-        !req ||
-        !req.owner ||
-        typeof req.owner.address !== "string" ||
-        !/^0x[0-9a-fA-F]{40}$/.test(req.owner.address)
-      ) {
-        throw new RunIntakeError("invalid_request");
-      }
-      if (req.owner.address.toLowerCase() !== deps.ownerAddress.toLowerCase()) {
-        throw new RunIntakeError("owner_mismatch");
-      }
-      if (isReservedSystemConnector(req.connector))
+  const beginRun = async (
+    runId: string,
+    req: BeginRequest,
+    kind?: { readonly ownerDelete: true },
+  ): Promise<BeginResponse> => {
+    if (
+      !req ||
+      !req.owner ||
+      typeof req.owner.address !== "string" ||
+      !/^0x[0-9a-fA-F]{40}$/.test(req.owner.address)
+    ) {
+      throw new RunIntakeError("invalid_request");
+    }
+    if (req.owner.address.toLowerCase() !== deps.ownerAddress.toLowerCase()) {
+      throw new RunIntakeError("owner_mismatch");
+    }
+    if (isReservedSystemConnector(req.connector))
+      throw new RunIntakeError("invalid_request", "reserved system connector");
+    await sweepOnce();
+    const receipt = await readBeginReceipt(deps.db, runId, req);
+    if (receipt) return receipt;
+    const binding = {
+      connector: req.connector,
+      leaseId: req.owner.leaseId,
+    };
+    await checkBinding(binding);
+    const declarations = await options.resolveArtifact(req.artifactDigest);
+    if (!declarations) throw new RunIntakeError("unknown_artifact");
+    // Artifact resolution can yield while the owner changes the write lease.
+    await checkBinding(binding);
+    // An unfinished delete fences every run. Try to finish it first; if it
+    // cannot finish, say so, so the host can show why the connection waits.
+    const unfinished = await deps.db.query(
+      "SELECT 1 FROM delete_intents WHERE connector=?",
+      [req.connector],
+    );
+    if (req.connect === true || unfinished.length > 0) {
+      const stuck = await deletes().resumeDelete(req.connector);
+      kickRetryLoop();
+      await checkBinding(binding);
+      if (stuck)
         throw new RunIntakeError(
-          "invalid_request",
-          "reserved system connector",
+          "delete_pending",
+          "delete_pending",
+          undefined,
+          stuck.why,
         );
-      await sweepOnce();
-      const receipt = await readBeginReceipt(deps.db, runId, req);
-      if (receipt) return receipt;
-      const binding = {
-        connector: req.connector,
-        leaseId: req.owner.leaseId,
-      };
-      await checkBinding(binding);
-      const declarations = await options.resolveArtifact(req.artifactDigest);
-      if (!declarations) throw new RunIntakeError("unknown_artifact");
-      // Artifact resolution can yield while the owner changes the write lease.
-      await checkBinding(binding);
-      // An unfinished delete fences every run. Try to finish it first; if it
-      // cannot finish, say so, so the host can show why the connection waits.
-      const unfinished = await deps.db.query(
-        "SELECT 1 FROM delete_intents WHERE connector=?",
-        [req.connector],
-      );
-      if (req.connect === true || unfinished.length > 0) {
-        const stuck = await deletes().resumeDelete(req.connector);
-        kickRetryLoop();
-        await checkBinding(binding);
-        if (stuck)
-          throw new RunIntakeError(
-            "delete_pending",
-            "delete_pending",
-            undefined,
-            stuck.why,
-          );
-      }
-      const response = await intake().begin(runId, req, declarations);
-      if (response.status === "collecting") bindings.set(runId, binding);
-      return response;
-    },
+    }
+    const response = await intake().begin(runId, req, declarations, kind);
+    if (response.status === "collecting") bindings.set(runId, binding);
+    return response;
+  };
+  const runIntake: RunIntake = {
+    ...(admission && { prioritizeSave: admission.foreground }),
+    // A host's own arguments end here: only `ownerRecordDelete` has options.
+    begin: (runId, req) => beginRun(runId, req),
     async batch(runId, req) {
       await checkRun(runId);
       return intake().batch(runId, req);
     },
     async end(runId, req) {
       const receipt = await readEndReceipt(deps.db, runId);
-      if (receipt) return { ...receipt, stuck: false };
+      if (receipt) {
+        await commitEndedRun();
+        return { ...receipt, stuck: false };
+      }
       await checkRun(runId);
+      if (!localOnly) {
+        await syncBeforeEnd(deps, runId);
+        // The owner can change the write lease while that waits.
+        await checkRun(runId);
+      }
       // The store owns the atomic merge/checkpoint rule, including retry_pending.
       const result = await endStore.end(runId, req);
       bindings.delete(runId);
+      await commitEndedRun();
       return { ...result, stuck: false };
     },
     async abort(runId, reason) {
@@ -378,6 +496,49 @@ export function createLocalSync(
   }
   let waiters: Waiter[] = [];
   let looping: Promise<void> | undefined;
+  const stopInterrupted = new AbortController();
+  const interrupted = new Map<
+    string,
+    ReturnType<typeof resolveInterruptedPublication>
+  >();
+  function resolveInterrupted(runId: string) {
+    const running = interrupted.get(runId);
+    if (running) return running;
+    const flight = resolveInterruptedPublication(
+      deps,
+      runId,
+      options.erasure ?? (() => undefined),
+      AbortSignal.any([
+        stopInterrupted.signal,
+        AbortSignal.timeout(retryFirst),
+      ]),
+    ).finally(() => interrupted.delete(runId));
+    interrupted.set(runId, flight);
+    return flight;
+  }
+
+  const queuedInterrupted = new Map<
+    string,
+    ReturnType<typeof resolveInterruptedPublication>
+  >();
+  // A foreground retry shares work only after admission. Sharing a queued
+  // background phase would make the save wait for its own hold to end.
+  function resolveInterruptedInBackground(
+    runId: string,
+    admit = admission?.background,
+  ) {
+    const queued = queuedInterrupted.get(runId);
+    if (queued) return queued;
+    const flight = startBackgroundPhase(admit, () =>
+      resolveInterrupted(runId),
+    ).finally(() => {
+      queuedInterrupted.delete(runId);
+      if (!closed) kickRetryLoop();
+    });
+    queuedInterrupted.set(runId, flight);
+    return flight;
+  }
+
   /**
    * The only place the timer is armed or cleared: from the state the pass that
    * just ended left, with nothing having changed since (`dirty` is false), or
@@ -432,7 +593,21 @@ export function createLocalSync(
             await deletes().startErasures({ discover: due === "discovery" }),
           );
         }
-        owed = await deletes().retryOwed();
+        const pending = await pendingInterruptedRuns(deps.db);
+        if (due)
+          for (const runId of pending) {
+            if (queuedInterrupted.has(runId)) continue;
+            void resolveInterruptedInBackground(runId).catch(
+              (error: unknown) => {
+                if (!closed)
+                  deps.logger.warn(
+                    { error },
+                    "stream sync: interrupted publication retry failed",
+                  );
+              },
+            );
+          }
+        owed = (await deletes().retryOwed()) || pending.length > 0;
         if (due) resumeFailed = false;
       }
     } catch (error) {
@@ -499,12 +674,14 @@ export function createLocalSync(
     })();
   };
   /** Run the owed work now; answers with the deletes still not landed. */
-  const resume = () =>
-    new Promise<readonly PendingDelete[]>((done, fail) => {
+  const resume = async () => {
+    await deps.resumeSourceDeletes?.();
+    return new Promise<readonly PendingDelete[]>((done, fail) => {
       waiters.push({ done, fail });
       deletes().noteDiscoveryOwed("startup");
       kickRetryLoop("discovery");
     });
+  };
   // A connection purged here, by a delete made here or one adopted from
   // another device, may be erased from storage once its delete has settled;
   // the retry loop runs the erasure (and decides whether it is time).
@@ -546,6 +723,7 @@ export function createLocalSync(
       return result;
     },
     resumeDeletes: resume,
+    deletesOwed: () => deletes().deletesOwed(),
     deleteStatusSnapshot: (connector) =>
       deletes().deleteStatusSnapshot(connector),
     async deleteStatus(connector) {
@@ -562,34 +740,62 @@ export function createLocalSync(
     ...(options.legacyWriteReady && { writeReady: options.legacyWriteReady }),
     retryMs: { first: retryFirst, max: retryMax },
   });
+  const declarations = options.streamScopeDeclarations ?? [];
+  let knownDocuments: readonly string[] = [];
+  let streamScopes = createStreamScopeResolver(declarations);
+  function currentStreamScopes() {
+    const documents = options.streamScopeManifests?.() ?? [];
+    if (
+      documents.length !== knownDocuments.length ||
+      documents.some((document, index) => document !== knownDocuments[index])
+    ) {
+      knownDocuments = [...documents];
+      const retained = documents.flatMap(
+        (document) => manifestSourceStreams(document) ?? [],
+      );
+      streamScopes = createStreamScopeResolver([...declarations, ...retained]);
+    }
+    return streamScopes;
+  }
   const listingDeps = {
     ...deps,
+    streamScopes: currentStreamScopes,
     aliasScopes: options.aliasScopes,
     aliasTargets: options.aliasTargets,
     aliasSpool: options.aliasSpool,
+    collectionResults: createCollectionResults(readerOf(deps.db)),
   };
   // Completion belongs to this owner/network database runtime, not a UI read.
   // A local listing (including an empty one) says nothing about remote data.
   let accountHydrated = false;
   const listing = createLocalListing(listingDeps);
   let closing: Promise<void> | undefined;
+  const startup = pendingInterruptedRuns(deps.db).then(
+    (pending) => {
+      if (pending.length && !closed) kickRetryLoop("local");
+    },
+    (error: unknown) =>
+      deps.logger.warn(
+        { error },
+        "stream sync: interrupted publication startup failed",
+      ),
+  );
   return {
     intake: runIntake,
-    async hasPendingPublication() {
-      const rows = await deps.db.query(`SELECT 1 FROM system_stream_outbox
-        UNION ALL SELECT 1 FROM record_changes JOIN stream_state s
-          ON s.connection_id=record_changes.connection_id AND s.stream=record_changes.stream
-          WHERE record_changes.seq>s.publish_watermark AND ${ELIGIBLE_CHANGE}
-        UNION ALL SELECT 1 FROM runs r JOIN run_streams rs ON rs.run_id=r.run_id
-          WHERE ${PENDING_RUN} LIMIT 1`);
-      return rows.length > 0;
-    },
+    hasPendingPublication: (budget) =>
+      background(async () => {
+        const rows = await deps.db.query(`SELECT 1 FROM system_stream_outbox
+        UNION ALL SELECT 1 FROM (${UNPUBLISHED_STREAMS}) LIMIT 1`);
+        return rows.length > 0;
+      }, budget),
+    pendingSources: () => pendingSources(readerOf(deps.db), localOnly),
     accessActivity,
     deleter,
     legacyRetirer,
     resolver: createLocalResolver(deps, {
       query,
       aliasQuery: query,
+      streamScopes: currentStreamScopes,
       aliasScopes: options.aliasScopes,
       aliasTargets: options.aliasTargets,
       aliasSpool: options.aliasSpool,
@@ -597,13 +803,38 @@ export function createLocalSync(
     listing: {
       ...listing,
       async status(options) {
-        return { ...(await listing.status(options)), accountHydrated };
+        const status = await listing.status(options);
+        // With sync off this database is the whole account as far as this
+        // device goes: it is read once its own runs are, not once a cycle ran.
+        return {
+          ...status,
+          accountHydrated: localOnly ? localHeadsCommitted : accountHydrated,
+        };
       },
     },
     query,
     recordsFor: (link) => createLinkedRecordQuery(readerOf(deps.db), link),
     changesFor: (link) => createGrantHistory(readerOf(deps.db), link),
+    recordsForSource: (input) =>
+      sourceRecordReader(deps, currentStreamScopes, input),
+    ownerRecordDelete: (link, artifactDigestFor) =>
+      createOwnerRecordDelete(
+        {
+          db: readerOf(deps.db),
+          intake: {
+            ...runIntake,
+            begin: (runId, req) => beginRun(runId, req, { ownerDelete: true }),
+          },
+          ownerAddress: deps.ownerAddress,
+          newRunId: deps.newOp,
+          now: deps.now,
+          dropUpgradeBackup: deps.dropUpgradeBackup,
+          artifactDigestFor,
+        },
+        link,
+      ),
     history: createLocalHistory(deps, {
+      streamScopes: currentStreamScopes,
       aliasScopes: options.aliasScopes,
       aliasTargets: options.aliasTargets,
     }),
@@ -617,9 +848,9 @@ export function createLocalSync(
             // yet and no floor is mid first load.
             (
               await readerOf(deps.db).query<{ stream: string }>(
-                `SELECT DISTINCT s.stream FROM stream_state s
+                `SELECT DISTINCT s.stream FROM ${READABLE_STREAM_STATE} s
                JOIN connections c ON c.connection_id = s.connection_id
-              WHERE c.connector = ? AND c.control_state = 'active'
+              WHERE c.connector = ? AND ${effectiveControl("c")} = 'active'
                 AND c.deleted_at IS NULL
                 AND (s.last_delete_version = 0
                      OR s.head_version > s.last_delete_version
@@ -635,84 +866,212 @@ export function createLocalSync(
       connectors: async () =>
         (
           await readerOf(deps.db).query<{ connector: string }>(
-            "SELECT DISTINCT connector FROM connections WHERE control_state='active' ORDER BY connector",
+            `SELECT DISTINCT connector FROM connections WHERE ${effectiveControl("connections")}='active' ORDER BY connector`,
           )
         )
           .map((row) => row.connector)
           .filter((connector) => !isReservedSystemConnector(connector)),
     },
     blobs: createBlobStore(deps),
-    async cycle(scope) {
-      await kickDeletes(true);
-      // A restart resumes an open legacy retirement from its intent row.
-      await legacyRetirer.resume().catch((error: unknown) => {
-        deps.logger.warn(
-          { error },
-          "stream sync: the legacy retirement sweep failed",
-        );
-      });
-      let allApplied = true;
-      const report = await runCycle(deps, scope, undefined, (outcome) => {
-        if (outcome.kind !== "applied") allApplied = false;
-      });
-      if (
-        !scope &&
-        allApplied &&
-        report.connections.every((connection) => connection.error === null)
-      )
-        accountHydrated = true;
-      // Maintenance stages activity for a later publish. It must not delay
-      // the early publish between a collection's admitted batch and its end.
-      await accessActivity.drain();
-      await accessActivity.prune();
-      await accessActivity.project();
-      return report;
-    },
-    async publish(awaited) {
-      await kickDeletes();
-      const report = await runPublish(deps, awaited);
-      await accessActivity.project();
-      return report;
-    },
-    captureDeltaEpochs: () => captureDeleteEpochs(deps.db),
-    async applyDelta(delta, epochs) {
-      if ((await kickDeletes()).length > 0)
-        return { outcome: "cycle", reason: "a delete is pending" };
-      const result = await applyRegistryDelta(deps, delta, epochs);
-      await accessActivity.project();
-      return result;
-    },
-    async apply() {
-      await kickDeletes(true);
-      const planned = {
-        ...deps,
-        deleteEpochs: await captureDeleteEpochs(deps.db),
-      };
-      const listed = await deps.registry.listOwnerRows();
-      let failed = false;
-      let allApplied = true;
-      let firstError: unknown;
-      for (const connection of await bootstrapConnections(planned, listed)) {
-        try {
-          const outcome = await applyConnection(
-            planned,
-            connection.connectionId,
-            listed,
-            listed.find((row) => row.scope === connection.connectionId)?.read,
+    localOnly,
+    commitLocally,
+    cycle: (scope, budget) =>
+      background(async (accountDeps) => {
+        await kickDeletes(true);
+        // A restart resumes an open legacy retirement from its intent row.
+        await legacyRetirer.resume().catch((error: unknown) => {
+          deps.logger.warn(
+            { error },
+            "stream sync: the legacy retirement sweep failed",
           );
-          if (outcome.kind !== "applied") allApplied = false;
-        } catch (error) {
-          if (!failed) firstError = error;
-          failed = true;
+        });
+        const outcomes: ApplyOutcome[] = [];
+        const cycled = await runCycle(
+          accountDeps,
+          scope,
+          undefined,
+          (outcome) => outcomes.push(outcome),
+        );
+        // Only names what the cycle left behind: a failure here must not cost
+        // the caller the report, nor this device its background phase.
+        const failed = await failedUploads(accountDeps, cycled).catch(
+          (error: unknown) => {
+            deps.logger.warn(
+              { error },
+              "stream sync: could not tell which sources did not upload",
+            );
+            return [];
+          },
+        );
+        const report: CycleReport =
+          failed.length > 0 ? { ...cycled, failedUploads: failed } : cycled;
+        // Maintenance stages activity for a later publish. It must not delay
+        // the early publish between a collection's admitted batch and its end.
+        await startBackgroundPhase(
+          accountDeps.admitBackgroundPhase,
+          async () => {
+            await accessActivity.drain();
+            await accessActivity.prune();
+            await accessActivity.project();
+            await maintainCompactions(
+              accountDeps,
+              () =>
+                logPublicationInFlight(deps) ||
+                admission?.hasForeground() === true,
+            );
+          },
+        );
+        if (!outcomesAreCurrent(outcomes))
+          return {
+            ...report,
+            cycleError: "Registry evidence changed before the cycle completed",
+          };
+        if (
+          !scope &&
+          outcomes.length === report.connections.length &&
+          outcomes.every((outcome) => outcome.kind === "applied") &&
+          report.cycleError === undefined &&
+          report.connections.every((connection) => connection.error === null)
+        )
+          accountHydrated = true;
+        return report;
+      }, budget),
+    publish: (awaited) =>
+      background(async (accountDeps) => {
+        await kickDeletes();
+        const pendingRuns = await pendingInterruptedRuns(deps.db, awaited);
+        const recoveries = await Promise.all(
+          pendingRuns.map((runId) =>
+            resolveInterruptedInBackground(
+              runId,
+              accountDeps.admitBackgroundPhase,
+            ),
+          ),
+        );
+        const report = await runPublish(accountDeps, awaited);
+        const connections = new Map(
+          report.connections.map((entry) => [entry.connectionId, entry]),
+        );
+        // History from a deleted lifetime is exposed on the run status.
+        // Report an unresolved write here without crediting an active save.
+        for (const result of recoveries) {
+          const pending = result?.published.filter(
+            ({ outcome }) => outcome === "pending",
+          );
+          if (!result || !pending?.length) continue;
+          const entry = connections.get(result.connectionId) ?? result;
+          const streams = new Set(pending.map(({ stream }) => stream));
+          connections.set(result.connectionId, {
+            ...entry,
+            published: [
+              ...entry.published.filter(
+                ({ stream, outcome }) =>
+                  !streams.has(stream) ||
+                  outcome === "published" ||
+                  outcome === "refused" ||
+                  outcome === "discarded",
+              ),
+              ...pending,
+            ],
+          });
         }
-      }
-      if (failed)
-        throw firstError instanceof Error
-          ? firstError
-          : new Error(String(firstError));
-      await accessActivity.project();
-      if (allApplied) accountHydrated = true;
+        await startBackgroundPhase(accountDeps.admitBackgroundPhase, () =>
+          accessActivity.project(),
+        );
+        if (
+          [...connections.values()].some((connection) =>
+            connection.published.some(({ outcome }) => outcome === "pending"),
+          )
+        )
+          kickRetryLoop();
+        return { ...report, connections: [...connections.values()] };
+      }),
+    async publishRun(runId) {
+      const prior = await resolveInterrupted(runId);
+      if (prior) return { connections: [prior] };
+      const assertLive = async () => {
+        const [run] = await deps.db.query<{
+          connection_id: string;
+          stopped: number;
+        }>(
+          `SELECT r.connection_id,
+                  (c.connection_id IS NULL OR c.control_state NOT IN ('absent', 'active')
+                    OR NOT (${RUN_OWNS_CONNECTION_LIFETIME})
+                    OR EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector=c.connector)) AS stopped
+             FROM runs r
+             LEFT JOIN connections c ON c.connection_id=r.connection_id
+            WHERE r.run_id=? AND r.state='ended'`,
+          [runId],
+        );
+        if (!run) throw new RunIntakeError("gone");
+        if (run.stopped) throw new RunIntakeError("connection_stopped");
+        return run.connection_id;
+      };
+      const report = await runPublishConnection(
+        deps,
+        await assertLive(),
+        assertLive,
+      );
+      if (
+        report.connections.some((connection) =>
+          connection.published.some(({ outcome }) => outcome === "pending"),
+        )
+      )
+        kickRetryLoop();
+      return report;
     },
+    captureDeltaEpochs: () => background(() => captureDeleteEpochs(deps.db)),
+    applyDelta: (delta, epochs, budget) =>
+      background(async (accountDeps) => {
+        if ((await kickDeletes()).length > 0)
+          return { outcome: "cycle", reason: "a delete is pending" };
+        const result = await applyRegistryDelta(accountDeps, delta, epochs);
+        await startBackgroundPhase(accountDeps.admitBackgroundPhase, () =>
+          accessActivity.project(),
+        );
+        return result;
+      }, budget),
+    apply: (budget) =>
+      background(async (accountDeps) => {
+        await kickDeletes(true);
+        const planned = {
+          ...accountDeps,
+          deleteEpochs: await captureDeleteEpochs(deps.db),
+        };
+        const listed = await deps.registry.listOwnerRows();
+        let failed = false;
+        const outcomes: ApplyOutcome[] = [];
+        let firstError: unknown;
+        for (const connection of await bootstrapConnections(planned, listed)) {
+          try {
+            const outcome = await startBackgroundPhase(
+              planned.admitBackgroundPhase,
+              () =>
+                applyConnection(
+                  planned,
+                  connection.connectionId,
+                  listed,
+                  listed.find((row) => row.scope === connection.connectionId)
+                    ?.read,
+                ),
+            );
+            outcomes.push(outcome);
+          } catch (error) {
+            if (!failed) firstError = error;
+            failed = true;
+          }
+        }
+        if (failed)
+          throw firstError instanceof Error
+            ? firstError
+            : new Error(String(firstError));
+        await startBackgroundPhase(accountDeps.admitBackgroundPhase, () =>
+          accessActivity.project(),
+        );
+        if (!outcomesAreCurrent(outcomes)) throw new LogObservationChanged();
+        if (outcomes.every((outcome) => outcome.kind === "applied"))
+          accountHydrated = true;
+      }, budget),
     async syncConnection(connectionId) {
       await kickDeletes();
       const report = await syncConnection(deps, connectionId);
@@ -720,15 +1079,26 @@ export function createLocalSync(
       return report;
     },
     close: () => {
+      if (closing) return closing;
       closed = true;
+      stopInterrupted.abort();
+      admission?.close();
       stopHearingPurges();
       // Aborts now; resolves when no retirement pass is left on the database.
       const retirerClosed = legacyRetirer.close();
+      const compactionClosed = closeCompactionMaintenance(deps);
       syncRetryTimer(); // closed (only ever turns on): clears the timer
-      return (closing ??= (async () => {
+      return (closing = (async () => {
         await retirerClosed;
+        await compactionClosed;
         await deleteStore?.close();
+        await startup;
+        await committingLocally;
         await looping;
+        await Promise.allSettled([
+          ...queuedInterrupted.values(),
+          ...interrupted.values(),
+        ]);
         await deps.db.close();
       })());
     },

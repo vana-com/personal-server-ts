@@ -45,7 +45,7 @@ export function normalizeIntegerParam(
 ): number {
   if (value === null || value === undefined) return fallback;
   const parsed = Number.parseInt(value, 10);
-  return Number.isNaN(parsed) ? fallback : parsed;
+  return Number.isSafeInteger(parsed) ? parsed : fallback;
 }
 
 export async function parseJsonObjectBody(

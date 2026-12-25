@@ -26,6 +26,7 @@ import {
   type RetainedDeclaration,
 } from "./pdpp-import.js";
 import type { Logger } from "../logger/index.js";
+import { PdppError } from "../errors/pdpp-catalog.js";
 import type { AccountStorageModeValue } from "../api/account-storage-mode.js";
 import { createLegacyWriteSeal } from "../storage/legacy-write-seal.js";
 import { authorityHearing } from "../test-utils/account-mode.js";
@@ -341,6 +342,129 @@ describe("createPdppImporter", () => {
     expect(stored?.version).toBe(1);
   });
 
+  it("never creates a new string-keyed row from a numeric connector envelope", async () => {
+    const { importer, store } = setup();
+    const input = envelope({ recordKey: { id: 37 } });
+    const data = input.data as Record<string, unknown>;
+    const numeric = { ...input, data: { ...data, id: 37 } };
+    expect(await importer.importEnvelope(numeric)).toMatchObject({
+      status: "rejected",
+    });
+    expect(store.getRecord(INSTANCE, "profile", "37")).toBeUndefined();
+  });
+
+  it("does not reinterpret an incomplete record as a key-only legacy tombstone", async () => {
+    const { importer } = setup();
+    const deletion = envelope({ op: "delete", recordKey: { id: "37" } });
+    const data = deletion.data as Record<string, unknown>;
+    expect(
+      await importer.importEnvelope({
+        ...deletion,
+        data: { username: "incomplete", $pdpp: data.$pdpp },
+      }),
+    ).toMatchObject({ status: "rejected" });
+  });
+
+  it("leaves standard store admission strict for both legacy shapes", () => {
+    const { store } = setup();
+    const result = store.ingestBatch(
+      [
+        {
+          instance: INSTANCE,
+          stream: "profile",
+          key: "37",
+          data: { id: 37 },
+          emitted_at: COLLECTED_AT,
+        },
+        {
+          instance: INSTANCE,
+          stream: "profile",
+          key: "37",
+          data: null,
+          emitted_at: COLLECTED_AT,
+          op: "delete",
+        },
+      ],
+      () => "mutable_state",
+      () => ["id"],
+    );
+    expect(result.accepted).toBe(0);
+    expect(result.rejected).toHaveLength(2);
+  });
+
+  it("does not rewrite an already stored numeric identity when a canonical update is refused", async () => {
+    const origin = createMemoryRecordStore();
+    origin.ingestBatch(
+      [
+        {
+          instance: INSTANCE,
+          stream: "profile",
+          key: "37",
+          data: {
+            id: "37",
+            username: "callumflack",
+            full_name: "Callum Flack",
+          },
+          emitted_at: COLLECTED_AT,
+        },
+      ],
+      () => "mutable_state",
+      () => ["id"],
+    );
+    const snapshot = origin.snapshot();
+    const store = createMemoryRecordStore({
+      ...snapshot,
+      history: snapshot.history.map((entry) =>
+        entry.row.deleted
+          ? entry
+          : {
+              ...entry,
+              row: {
+                ...entry.row,
+                data: {
+                  id: 37,
+                  username: "callumflack",
+                  full_name: "Callum Flack",
+                },
+              },
+            },
+      ),
+    });
+    const importer = createPdppImporter({
+      legacyWriteSeal: fixedLegacyWriteSeal("unswitched"),
+      store,
+      declarations: [RETAINED],
+      instanceFor: (sourceId) =>
+        sourceId === SOURCE_ID ? INSTANCE : undefined,
+      logger: silentLogger(),
+    });
+    expect(store.getRecord(INSTANCE, "profile", "37")?.data).toMatchObject({
+      id: 37,
+    });
+
+    const fixture = envelope({
+      recordKey: { id: 37 },
+      collectedAt: COLLECTED_AT,
+    });
+    const data = { ...(fixture.data as Record<string, unknown>), id: 37 };
+    expect((await importer.importEnvelope({ ...fixture, data })).status).toBe(
+      "unchanged",
+    );
+    expect(store.getRecord(INSTANCE, "profile", "37")?.version).toBe(1);
+
+    expect(
+      await importer.importEnvelope({
+        ...fixture,
+        collectedAt: "2026-09-18T10:00:00.000Z",
+        data: { ...data, username: "updated" },
+      }),
+    ).toMatchObject({ status: "rejected" });
+    expect(store.getRecord(INSTANCE, "profile", "37")).toMatchObject({
+      data: { id: 37, username: "callumflack" },
+      version: 1,
+    });
+  });
+
   it("accepts a bare-hex digest as readily as the prefixed form", async () => {
     const { importer } = setup();
     const outcome = await importer.importEnvelope(
@@ -492,6 +616,71 @@ describe("createPdppImporter", () => {
       // this store never served.
       expect(outcome.status).toBe("unchanged");
       expect(store.getRecord(INSTANCE, "profile", "235680975")).toBeUndefined();
+    });
+
+    it("treats a replicating store's append_only delete refusal as a rejection and keeps importing", async () => {
+      // A replicating store refuses an append-only delete with
+      // `append_only_delete_unsupported` (replication cannot carry it). The
+      // importer reports that envelope as rejected; it does not throw, and
+      // the next envelope imports.
+      const store = createMemoryRecordStore();
+      const importer = createPdppImporter({
+        legacyWriteSeal: fixedLegacyWriteSeal("unswitched"),
+        store: {
+          ...store,
+          ingestBatch: (envelopes, semantics, primaryKey, ...rest) => {
+            if (
+              envelopes.some(
+                (e) =>
+                  e.op === "delete" &&
+                  semantics(e.stream, e.instance) === "append_only",
+              )
+            )
+              throw new PdppError(
+                "append_only_delete_unsupported",
+                "replication cannot carry an append-only delete",
+              );
+            return store.ingestBatch(envelopes, semantics, primaryKey, ...rest);
+          },
+        },
+        declarations: [
+          {
+            ...RETAINED,
+            streams: RETAINED.streams.map((stream) => ({
+              ...stream,
+              semantics: "append_only" as const,
+            })),
+          },
+        ],
+        instanceFor: () => INSTANCE,
+        logger: silentLogger(),
+      });
+      expect(
+        (await importer.importEnvelope(envelope({ semantics: "append_only" })))
+          .status,
+      ).toBe("imported");
+      const refused = await importer.importEnvelope(
+        envelope({
+          op: "delete",
+          semantics: "append_only",
+          collectedAt: "2026-09-18T10:00:00.000Z",
+        }),
+      );
+      expect(refused).toMatchObject({
+        status: "rejected",
+        rejection: { code: "store_rejected" },
+      });
+      expect(store.getRecord(INSTANCE, "profile", "235680975")).toBeDefined();
+      const next = await importer.importEnvelope(
+        envelope({
+          id: "999",
+          recordKey: { id: "999" },
+          semantics: "append_only",
+          collectedAt: "2026-09-19T10:00:00.000Z",
+        }),
+      );
+      expect(next.status).toBe("imported");
+      expect(store.getRecord(INSTANCE, "profile", "999")).toBeDefined();
     });
 
     it("applies a delete for a record it holds", async () => {

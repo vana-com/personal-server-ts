@@ -52,7 +52,10 @@ export function createGatewayDataPointFeed(
       }
       if (listOptions?.includeDeleted) params.set("includeDeleted", "true");
 
-      const res = await fetchImpl(`${base}/v1/data?${params.toString()}`);
+      const url = `${base}/v1/data?${params.toString()}`;
+      const res = listOptions?.signal
+        ? await fetchImpl(url, { signal: listOptions.signal })
+        : await fetchImpl(url);
       if (!res.ok) {
         throw new Error(`Gateway error: ${res.status} ${res.statusText}`);
       }
@@ -166,8 +169,11 @@ export function feedFromGatewayClient(gateway: {
 }): DataPointFeedPort {
   return {
     async listDataPointsByOwner(owner, cursor, listOptions) {
-      const { includeDeleted: _includeDeleted, ...sdkOptions } =
-        listOptions ?? {};
+      const {
+        includeDeleted: _includeDeleted,
+        signal: _signal,
+        ...sdkOptions
+      } = listOptions ?? {};
       const result =
         Object.keys(sdkOptions).length > 0
           ? await gateway.listDataPointsByOwner(owner, cursor, sdkOptions)

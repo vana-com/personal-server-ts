@@ -25,6 +25,26 @@ export class ProtocolError extends Error {
   }
 }
 
+/**
+ * The answer sent to a caller, without the named details. An owner's wallet
+ * address identifies them everywhere, so a refusal must not tell it to a caller
+ * who is not that owner. The error object keeps every detail for the server.
+ */
+function answerWithout(
+  error: ProtocolError,
+  names: readonly string[],
+): Record<string, unknown> {
+  const kept = Object.entries(error.details ?? {}).filter(
+    ([name]) => !names.includes(name),
+  );
+  return new ProtocolError(
+    error.code,
+    error.errorCode,
+    error.message,
+    kept.length > 0 ? Object.fromEntries(kept) : undefined,
+  ).toJSON();
+}
+
 // 401 — Authentication errors
 
 export class MissingAuthError extends ProtocolError {
@@ -48,6 +68,11 @@ export class UnregisteredBuilderError extends ProtocolError {
 export class NotOwnerError extends ProtocolError {
   constructor(details?: Record<string, unknown>) {
     super(401, "NOT_OWNER", "Not the owner", details);
+  }
+
+  /** `expected` is this server's owner. */
+  override toJSON(): Record<string, unknown> {
+    return answerWithout(this, ["expected"]);
   }
 }
 
@@ -92,11 +117,31 @@ export class GrantOwnerMismatchError extends ProtocolError {
       details,
     );
   }
+
+  /** Both are owner addresses: this server's, and the one that issued the grant. */
+  override toJSON(): Record<string, unknown> {
+    return answerWithout(this, ["expected", "actual"]);
+  }
 }
 
 export class FeeRequiredError extends ProtocolError {
   constructor(details?: Record<string, unknown>) {
     super(403, "FEE_REQUIRED", "Required fee has not been paid", details);
+  }
+}
+
+/**
+ * The owner chose to keep data only on their computer, so no app may pay to
+ * read it. Not a 402: nothing the app signs or pays changes the answer.
+ */
+export class CloudStorageOffError extends ProtocolError {
+  constructor(details?: Record<string, unknown>) {
+    super(
+      403,
+      "CLOUD_STORAGE_OFF",
+      "The owner keeps this data only on their computer. Paid reads are off until the owner turns on cloud storage.",
+      details,
+    );
   }
 }
 

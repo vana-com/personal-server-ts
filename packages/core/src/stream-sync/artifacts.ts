@@ -14,6 +14,7 @@
 
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex } from "@noble/hashes/utils";
+import { compareSemver } from "./semver.js";
 import type { KeyFieldType } from "@opendatalabs/personal-server-ts-stream-sync";
 import type {
   CoverageStrategy,
@@ -26,6 +27,7 @@ import type {
 export interface VerifiedArtifact {
   /** The exact bytes the host verified. The resolver hashes them. */
   readonly document: string;
+  readonly sourceId?: string;
   readonly declarations: IntakeDeclarations;
 }
 
@@ -198,7 +200,12 @@ export function manifestArtifact(document: string): VerifiedArtifact | null {
       }),
     );
   }
-  return { document, declarations: { connector, version, streams: declared } };
+  const sourceId = isRecord(parsed.source) ? parsed.source.id : undefined;
+  return {
+    document,
+    ...(typeof sourceId === "string" && sourceId !== "" ? { sourceId } : {}),
+    declarations: { connector, version, streams: declared },
+  };
 }
 
 /** The resolver for connector manifest documents a host verified. */
@@ -211,6 +218,41 @@ export function manifestArtifactResolver(
     if (artifact) artifacts.push(artifact);
   }
   return artifactResolver(artifacts);
+}
+
+/**
+ * The digest of a verified manifest for `connector`, for a run the host
+ * writes itself (the owner record delete, localdb/owner-delete.ts): the one
+ * whose version is `version` when given and held, else the newest one held.
+ * The run takes the stream's key and version from the database, so the host
+ * does not have to guess which declarations the rows were written under.
+ */
+export function manifestDigestFinder(
+  documents: Iterable<string>,
+): (connector: string, version: string | null) => string | undefined {
+  const table = new Map<string, { digest: string; version: string }[]>();
+  for (const document of documents) {
+    const artifact = manifestArtifact(document);
+    if (!artifact) continue;
+    const list = table.get(artifact.declarations.connector) ?? [];
+    list.push({
+      digest: documentDigest(document),
+      version: artifact.declarations.version,
+    });
+    table.set(artifact.declarations.connector, list);
+  }
+  return (connector, version) => {
+    const held = table.get(connector) ?? [];
+    const match = held.find((entry) => entry.version === version);
+    if (match) return match.digest;
+    return held.reduce<(typeof held)[number] | undefined>(
+      (newest, entry) =>
+        newest && compareSemver(entry.version, newest.version) !== 1
+          ? newest
+          : entry,
+      undefined,
+    )?.digest;
+  };
 }
 
 /**

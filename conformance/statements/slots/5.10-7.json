@@ -1,0 +1,34 @@
+{
+  "_slot": {
+    "recordId": "5.10-7",
+    "status": "ready",
+    "reason": "Drafted from product code for record 5.10-7; every claim carries a file:line; second read pending. A case observes the part an exchange can show and keeps its pass as an observed pass; this statement covers only the remainder.",
+    "evidenceMethod": "exchange",
+    "role": "authorization-server",
+    "level": null,
+    "coreLine": 946,
+    "coreText": "An authorization server MUST render declaration display values safely for the output context, by context-appropriate escaping, by sanitization, or by any construction that guarantees the value cannot be interpreted as markup, script, or a control sequence in that context.",
+    "sourceDraft": "Product code at the measured commit.",
+    "reviewState": "Each cited file was read at the base and is unchanged in the measured commit.",
+    "candidateDrafts": [],
+    "note": "Set status to ready and fill statement only from a reviewed draft. sign.mts signs nothing else.",
+    "filledBy": {
+      "signer": "sign.mts --signer (Tim's chosen signer name; never preset)",
+      "issuedAt": "sign.mts at signing time",
+      "expiresAt": "sign.mts --days after issuedAt",
+      "subjectSha256": "sign.mts: subjectSha256({party,artifactSha256,configSha256}) from --party-id, --artifact, --config-sha256",
+      "signature": "sign.mts --key: Ed25519 over statementPayload, base64"
+    },
+    "verdict": "DRAFT"
+  },
+  "kind": "self-signed",
+  "requirementIds": [
+    "5.10-7"
+  ],
+  "signer": "<FILLED_BY sign.mts --signer>",
+  "statement": "In the assessed Account build, the owner's consent review screen of the Vana Account places each declaration display value it shows in the sinks below as a JSX child of the page, not as raw HTML, and the consent code sets no raw HTML. The review decoder keeps each display value as a plain string (Account apps/account/src/lib/pdpp-consent/review-decoder.ts:111-113, 143-150). The screen places a stream's label, the source label, the declaration's detail and description, and the time-window text as JSX children, never through an __html prop: the stream label at Account apps/account/src/app/data-access-requests/[id]/pdpp-consent-review.tsx:1574-1587, the requested-source title (source name and stream labels) at pdpp-consent-review.tsx:1145-1158, the source label at pdpp-consent-review.tsx:1387-1394, the detail and description through DeclarationCopy, whose text (or its preview and remainder) is a child of a p element (pdpp-consent-review.tsx:1494-1509, called at 1626-1636 and 1643-1652), each time-window row value and the declared time-field meaning, quoted as written in its own span, as children of a dd element (pdpp-consent-review.tsx:1733-1765), the no-date-limit line with the stream label as a child (pdpp-consent-review.tsx:1723-1731), and each time-window notice text as the child of a p element (pdpp-consent-review.tsx:1831-1840). A test asserts that the consent screen's five files contain neither dangerouslySetInnerHTML nor an innerHTML assignment (Account apps/account/src/app/data-access-requests/[id]/pdpp-consent-v010.test.tsx:527-541). This statement covers raw HTML on the consent review screen. It makes no claim about control or bidirectional characters in a display value: the decoder checks only that each value is a non-blank string (Account apps/account/src/lib/pdpp-consent/review-decoder.ts:392-397). It does not cover other output contexts (for example the Account's grants list, an email or a log); those need their own reading.",
+  "issuedAt": "<FILLED_BY sign.mts>",
+  "expiresAt": "<FILLED_BY sign.mts>",
+  "subjectSha256": "<FILLED_BY sign.mts>",
+  "signature": "<FILLED_BY sign.mts>"
+}

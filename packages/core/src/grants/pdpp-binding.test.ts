@@ -135,7 +135,96 @@ function makeBinding(overrides: Record<string, unknown> = {}) {
   });
 }
 
+describe("live binding eligibility", () => {
+  const now = new Date("2026-09-17T12:00:00.123Z");
+  const binding = makeBinding({ now });
+  const verify = (live: GatewayGrantResponse) => {
+    const input = {
+      binding,
+      pdppGrantId: binding.pdppGrantId,
+      serverOwner: OWNER,
+      requestSigner: GRANTEE,
+      chainGrant: live,
+      deployment: DEPLOYMENT,
+      now,
+    };
+    verifyPdppGrantBinding(input);
+  };
+  const boundaries = [
+    {
+      name: "create",
+      check: (live: GatewayGrantResponse) =>
+        makeBinding({ chainGrant: live, now }),
+    },
+    { name: "verify", check: verify },
+  ];
+
+  describe.each(boundaries)("$name", ({ check }) => {
+    it.each([
+      [
+        "expiry equal to now",
+        { expiresAt: now.toISOString() },
+        "GRANT_EXPIRED",
+      ],
+      [
+        "past decimal seconds",
+        { expiresAt: String(Math.floor(now.getTime() / 1000)) },
+        "GRANT_EXPIRED",
+      ],
+      [
+        "expired status without a timestamp",
+        { status: "expired", expiresAt: null },
+        "GRANT_EXPIRED",
+      ],
+      ["expired flag without a timestamp", { expired: true }, "GRANT_EXPIRED"],
+      ["pending status", { status: "pending" }, "INVALID_SIGNATURE"],
+      ["submitting status", { status: "submitting" }, "INVALID_SIGNATURE"],
+      ["failed status", { status: "failed" }, "INVALID_SIGNATURE"],
+      ["reorged status", { status: "reorged" }, "INVALID_SIGNATURE"],
+      ["malformed status", { status: 1 }, "INVALID_SIGNATURE"],
+      ["malformed expired flag", { expired: "false" }, "INVALID_SIGNATURE"],
+      ["non-string expiry", { expiresAt: 0 }, "INVALID_SIGNATURE"],
+      ["missing expiry", { expiresAt: undefined }, "INVALID_SIGNATURE"],
+      ["malformed expiry", { expiresAt: " " }, "INVALID_SIGNATURE"],
+      [
+        "invalid calendar date",
+        { expiresAt: "2028-02-30T00:00:00Z" },
+        "INVALID_SIGNATURE",
+      ],
+    ] as const)("rejects %s", (_name, overrides, code) => {
+      const live = { ...chainGrant(), ...overrides } as GatewayGrantResponse;
+      expectFailure(() => check(live), code);
+    });
+
+    it.each(["confirmed", "finalized"] as const)(
+      "accepts a live %s grant until its exact expiry",
+      (status) => {
+        const expiresAt = new Date(now.getTime() + 1).toISOString();
+        expect(() => check(chainGrant({ status, expiresAt }))).not.toThrow();
+      },
+    );
+
+    it("accepts an active wire status and the legacy perpetual timestamp", () => {
+      const live = {
+        ...chainGrant(),
+        status: "active",
+        expiresAt: "0",
+      } as unknown as GatewayGrantResponse;
+      expect(() => check(live)).not.toThrow();
+    });
+  });
+});
+
 describe("createPdppGrantBinding", () => {
+  it("copies and freezes the permission supplied by the caller", () => {
+    const permission = { ...PERMISSION };
+    const binding = makeBinding({ permission });
+    permission.permissionId = "new";
+
+    expect(binding.permission.permissionId).toBe(PERMISSION.permissionId);
+    expect(Object.isFrozen(binding.permission)).toBe(true);
+  });
+
   it("binds a consistent PDPP grant to its chain permission", () => {
     const binding = makeBinding();
     expect(binding.pdppGrantId).toBe("pdpp-grant-1");
@@ -542,6 +631,24 @@ describe("samePermission", () => {
 });
 
 describe("PdppGrantBindingStore", () => {
+  it("preserves the indexed permission when input and returned bindings are mutated", () => {
+    const store = createInMemoryPdppGrantBindingStore();
+    const input = { ...makeBinding(), permission: { ...PERMISSION } };
+    store.putBinding(input);
+    input.permission.permissionId = "changed";
+
+    const result = store.getByPdppGrantId(input.pdppGrantId)!;
+    expect(result.permission).toEqual(PERMISSION);
+    expect(Object.isFrozen(result)).toBe(true);
+    expect(
+      Reflect.set(result.permission, "permissionId", "changed again"),
+    ).toBe(false);
+    const byPermission = store.getBindingsForPermission(PERMISSION);
+    expect(byPermission).toEqual([result]);
+    expect(Object.isFrozen(byPermission[0]!.permission)).toBe(true);
+    expect(store.getBindingsForPermission(input.permission)).toEqual([]);
+  });
+
   it("lists permission bindings oldest first with grant ID as the tie-break", () => {
     const store = createInMemoryPdppGrantBindingStore();
     for (const [pdppGrantId, boundAt] of [

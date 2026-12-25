@@ -117,7 +117,7 @@ it("serves owner pending markers while the same grant sees nothing until promoti
       size_bytes: bytes.length,
     };
     const readBlob = (token: string) =>
-      blobs.request(`/${blobId}`, {
+      blobs.request(`/${blobId}?instance_id=${identity.connectionId}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
     const read = async (token: string, suffix = "") => {
@@ -169,11 +169,46 @@ it("serves owner pending markers while the same grant sees nothing until promoti
     const ownerBlob = await readBlob("owner");
     expect(ownerBlob.status).toBe(200);
     expect(new Uint8Array(await ownerBlob.arrayBuffer())).toEqual(bytes);
+    // A window follows the same gate as the whole read. The app's reader
+    // cannot reach the pending blob at all; the owner's preview reader can,
+    // but a pending copy is not windowed (the route reads it whole).
+    expect(
+      receiver.readStore({ reader: "grant" }).getBlobRange?.(blobId, 0, 2),
+    ).toBeUndefined();
+    expect(
+      receiver.readStore({ reader: "owner" }).getBlobRange?.(blobId, 0, 2),
+    ).toBeUndefined();
+    const ranged = (token: string, range: string) =>
+      blobs.request(`/${blobId}?instance_id=${identity.connectionId}`, {
+        headers: { Authorization: `Bearer ${token}`, Range: range },
+      });
+    expect((await ranged("app", "bytes=0-2")).status).toBe(404);
+    const ownerRange = await ranged("owner", "bytes=1-3");
+    expect(ownerRange.status).toBe(206);
+    expect(new Uint8Array(await ownerRange.arrayBuffer())).toEqual(
+      bytes.slice(1, 4),
+    );
     receiver.promote({ id: "batch", credential: "replica" });
     const appBlob = await readBlob("app");
     expect(appBlob.status).toBe(200);
     expect(confirmedBlobReads).toBe(0);
     expect(new Uint8Array(await appBlob.arrayBuffer())).toEqual(bytes);
+    // A reader behind the reference gate gets no window: a window cannot
+    // prove that every retained copy still verifies, which a whole read does.
+    // The route reads the file whole instead and still answers the range.
+    expect(
+      receiver.readStore({ reader: "grant" }).getBlobRange?.(blobId, 1, 3),
+    ).toBeUndefined();
+    expect(
+      receiver.readStore({ reader: "owner" }).getBlobRange?.(blobId, 1, 3),
+    ).toBeUndefined();
+    for (const range of ["bytes=1-3", "bytes=-2"]) {
+      const res = await ranged("app", range);
+      expect(res.status).toBe(206);
+      expect(new Uint8Array(await res.arrayBuffer())).toEqual(
+        range === "bytes=1-3" ? bytes.slice(1, 4) : bytes.slice(-2),
+      );
+    }
     expect((await read("app")).body.data).toEqual([
       expect.objectContaining({
         id: "same-key",
@@ -561,7 +596,7 @@ it("uses local journal values for conflicted owners and hides the whole connecti
       return { status: response.status, body: await response.json() };
     };
     const readBlob = (token: string) =>
-      blobs.request(`/${blob.blobId}`, {
+      blobs.request(`/${blob.blobId}?instance_id=${identity.connectionId}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
     const oldFeeds = await Promise.all(
@@ -569,9 +604,12 @@ it("uses local journal values for conflicted owners and hides the whole connecti
         token,
         page: await read(
           token,
-          "/streams/messages/records?changes_since=&limit=1",
+          "/streams/messages/records?changes_since=beginning&limit=1",
         ),
-        session: await read(token, "/streams/messages/records?changes_since="),
+        session: await read(
+          token,
+          "/streams/messages/records?changes_since=beginning",
+        ),
         list: await read(token, "/streams/messages/records?limit=1&order=asc"),
       })),
     );
@@ -603,14 +641,18 @@ it("uses local journal values for conflicted owners and hides the whole connecti
     })();
     for (const old of oldFeeds) {
       expect(
-        (await read(old.token, "/streams/messages/records?changes_since=")).body
-          .data,
+        (
+          await read(
+            old.token,
+            "/streams/messages/records?changes_since=beginning",
+          )
+        ).body.data,
       ).toEqual([]);
       expect(
         (
           await read(
             old.token,
-            `/streams/messages/records?changes_since=&cursor=${encodeURIComponent(old.page.body.next_cursor)}`,
+            `/streams/messages/records?changes_since=beginning&cursor=${encodeURIComponent(old.page.body.next_cursor)}`,
           )
         ).status,
       ).toBe(410);

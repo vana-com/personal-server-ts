@@ -1,0 +1,143 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`holds the connection through registry settlement ahead of a queued purge (1 lost replies) 1`] = `
+{
+  "beforePurge": {
+    "cursor": [
+      {
+        "cursor_applied": "{"connectorVersion":"1","state":{"page":42}}",
+        "cursor_seq": null,
+        "cursor_unpublished": null,
+        "cursor_write": 1,
+        "last_delete_version": 0,
+        "publish_watermark": 1,
+      },
+    ],
+    "status": {
+      "runId": "save",
+      "state": "published",
+      "streams": [
+        {
+          "name": "s0",
+          "publication": {
+            "dataHash": "0x921afd5566ac49c6c60c365977c3bfab108e628331e146f2110c14973aff1da1",
+            "generation": 1,
+            "version": 1,
+            "watermark": 1,
+          },
+          "state": "published",
+        },
+      ],
+    },
+  },
+  "cursor": [
+    {
+      "cursor_applied": null,
+      "cursor_seq": null,
+      "cursor_unpublished": null,
+      "cursor_write": 1,
+      "last_delete_version": 2,
+      "publish_watermark": 2,
+    },
+  ],
+  "order": [
+    "registry",
+    "registry",
+    "purge",
+  ],
+  "receipt": {
+    "coveredStreams": [
+      "s0",
+    ],
+    "outcome": "succeeded",
+    "provenFullStreams": [
+      "s0",
+    ],
+    "result": "queued",
+    "unconfirmed": false,
+    "updateRequired": false,
+  },
+  "status": {
+    "runId": "save",
+    "state": "superseded",
+    "streams": [
+      {
+        "name": "s0",
+        "publication": {
+          "dataHash": "0x921afd5566ac49c6c60c365977c3bfab108e628331e146f2110c14973aff1da1",
+          "generation": 1,
+          "version": 1,
+          "watermark": 1,
+        },
+        "reason": "connection_deleted",
+        "state": "superseded",
+      },
+    ],
+  },
+}
+`;
+
+exports[`holds the connection through registry settlement ahead of a queued purge (2 lost replies) 1`] = `
+{
+  "beforePurge": {
+    "cursor": [
+      {
+        "cursor_applied": null,
+        "cursor_seq": 1,
+        "cursor_unpublished": "{"state":{"page":42},"connectorVersion":"1"}",
+        "cursor_write": 1,
+        "last_delete_version": 0,
+        "publish_watermark": 0,
+      },
+    ],
+    "status": {
+      "runId": "save",
+      "state": "pending",
+      "streams": [
+        {
+          "name": "s0",
+          "state": "pending",
+        },
+      ],
+    },
+  },
+  "cursor": [
+    {
+      "cursor_applied": null,
+      "cursor_seq": null,
+      "cursor_unpublished": null,
+      "cursor_write": 1,
+      "last_delete_version": 2,
+      "publish_watermark": 2,
+    },
+  ],
+  "order": [
+    "registry",
+    "registry",
+    "purge",
+  ],
+  "receipt": {
+    "coveredStreams": [
+      "s0",
+    ],
+    "outcome": "succeeded",
+    "provenFullStreams": [
+      "s0",
+    ],
+    "result": "queued",
+    "unconfirmed": false,
+    "updateRequired": false,
+  },
+  "status": {
+    "runId": "save",
+    "state": "superseded",
+    "streams": [
+      {
+        "name": "s0",
+        "reason": "connection_deleted",
+        "state": "superseded",
+      },
+    ],
+  },
+}
+`;

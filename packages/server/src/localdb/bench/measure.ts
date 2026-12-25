@@ -43,7 +43,7 @@ export async function measure<T>(
   await settle();
   const idle = statusKiB("VmRSS");
   writeFileSync("/proc/self/clear_refs", "5");
-  const started = Date.now();
+  const started = performance.now();
   // Where the peak lives: sampled maxima of V8's heap and of the Buffers
   // outside it (a lower bound; the kernel mark is the peak itself).
   let heapMax = 0;
@@ -63,7 +63,7 @@ export async function measure<T>(
       peakMiB: Math.round(peak / 1024),
       aboveIdleMiB: Math.max(0, Math.round((peak - idle) / 1024)),
       endMiB: Math.round(statusKiB("VmRSS") / 1024),
-      ms: Date.now() - started,
+      ms: Math.round(performance.now() - started),
       notes: {
         sampledHeapMiB: Math.round(heapMax / MiB),
         sampledExternalMiB: Math.round(externalMax / MiB),

@@ -1,4 +1,5 @@
 import type { TimeType } from "./time.js";
+import type { LanguageMap } from "./language.js";
 
 /**
  * PDPP Core v0.1.0 authorization types.
@@ -43,23 +44,6 @@ export const PDPP_GRANT_VERSION = "0.1.0";
 
 /** The v0.2 grant schema version, issued for `PDPP_DATA_ACCESS_TYPE_V02`. */
 export const PDPP_GRANT_VERSION_V02 = "0.2.0";
-
-/**
- * The PDPP HTTP API contract version, sent and echoed in the `PDPP-Version`
- * header. Normative value from Core §8 "API versioning".
- *
- * §7 "Version layering" is explicit that the three version axes MUST NOT be
- * conflated, and this is the one that is easiest to get wrong: it is the HTTP
- * *contract* version, not `PDPP_GRANT_VERSION` (the grant schema, `0.1.0`) and
- * not `source_declaration.version` (an opaque declaration revision). This
- * previously carried the grant schema version, which meant a client pinning
- * the spec's own header value was rejected by the AS while the RS accepted it —
- * a client could reach only half the server.
- *
- * Both the AS and RS surfaces import this one constant so they cannot drift
- * apart again.
- */
-export const PDPP_API_VERSION = "2026-04-06";
 
 /**
  * The one purpose code Core gives a protocol-level consent requirement
@@ -206,6 +190,14 @@ export interface SelectionRequest {
   /** Alternative to explicit streams. Exactly one of the two. */
   selection_preset?: string;
   client_claims?: ClientClaims;
+  /**
+   * spec-core L1093 / AS item 14: unique absolute-URI processing-permission
+   * identifiers. This build implements no processing permission, so any value
+   * is rejected with `invalid_authorization_details` before consent
+   * (`public-validation.ts`); the member exists here only so the request type
+   * names what the AS refuses.
+   */
+  processing_permissions?: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -239,6 +231,12 @@ export interface StreamGrant {
    * sparse-read floor from this set, never from a later declaration.
    */
   required_fields?: string[];
+  /**
+   * Locked v0.1.0 (AS item 13): the declared `cursor_field`, frozen at
+   * issuance when its schema format is `date` or `date-time` and `fields`
+   * includes it; otherwise absent. Client list reads sort by it.
+   */
+  sort_field?: string;
 }
 
 /**
@@ -323,6 +321,31 @@ export interface DeclaredDisplay {
    * part an owner cannot reconstruct from a field list.
    */
   detail?: string;
+  /**
+   * spec-core L834 "Display text languages": the declaration authored
+   * `label` / `detail` as a language map. The plain member above then holds
+   * the `display.default_language` version, so a reader that predates
+   * language maps keeps rendering a string; the AS chooses among the map's
+   * versions per "Display language" (L1071) when it builds a review.
+   */
+  label_map?: LanguageMap;
+  detail_map?: LanguageMap;
+  /**
+   * §5 `display.fields`: per-field consent text keyed by top-level field
+   * name. Each key names a declared field (checked at acceptance). `label` /
+   * `meaning` hold the plain or default-language version; the `_map` members
+   * keep an authored language map so the AS can choose per AS item 34.
+   */
+  fields?: Record<string, DeclaredFieldDisplay>;
+}
+
+/** One §5 `streams[].display.fields` entry. */
+export interface DeclaredFieldDisplay {
+  label?: string;
+  label_map?: LanguageMap;
+  /** What the value records, e.g. "The day Oura assigns, in your local time". */
+  meaning?: string;
+  meaning_map?: LanguageMap;
 }
 
 export interface DeclaredStream {
@@ -335,6 +358,8 @@ export interface DeclaredStream {
    * (label → description → name) instead of guessing at render time.
    */
   description?: string;
+  /** L834: `description` authored as a language map (see `DeclaredDisplay`). */
+  description_map?: LanguageMap;
   /** §5 consent-surface metadata. Absent means the declaration authored none. */
   display?: DeclaredDisplay;
   /**
@@ -363,21 +388,46 @@ export interface DeclaredStream {
    * (§6 "Note on `time_range`").
    */
   consent_time_field?: string;
+  /**
+   * §5 `streams[].consent_time_content_may_exceed` (default false): a record
+   * can contain data from outside its own `consent_time_field` value. Absent
+   * means the declaration did not set it, which reads as false.
+   */
+  consent_time_content_may_exceed?: boolean;
+  /** §5 `cursor_field`: the declared ordering field, when the stream has one. */
+  cursor_field?: string;
   /** Arity of the primary key; `resources` entries are validated against it. */
   primary_key: string[];
   /** The stream's JSON Schema from a normative §5 declaration, when present. */
   schema?: Record<string, unknown>;
   /** Declared selection capabilities, e.g. `{ fields: true, resources: false }`. */
   selection?: Record<string, unknown>;
+  /**
+   * §5 `streams[].views`: named field subsets declared on this stream,
+   * keyed by `id` in the declaration (kept as the view's `name` here).
+   * A request naming one of these views resolves against this stream
+   * first, before any top-level `views` entry of the same name.
+   */
+  views?: DeclaredView[];
+  /** Declared query capabilities (§5), e.g. range filters per field. */
+  query?: Record<string, unknown>;
+  /** Declared relationships to other streams (§5), carried verbatim. */
+  relationships?: unknown[];
 }
 
 export interface DeclaredView {
   name: string;
+  /** Declaration-authored identifier (`streams[].views[].id`), when kept. */
+  id?: string;
+  label?: string | LanguageMap;
   fields: string[];
 }
 
 export interface DeclaredPreset {
-  name: string;
+  /** Core L782: a preset is identified by `id`; requests name that id. */
+  id?: string;
+  /** Legacy identifier, matched only when no preset carries the id. */
+  name?: string;
   streams: StreamRequest[];
 }
 
@@ -396,7 +446,17 @@ export interface DeclarationSnapshot {
    * Absent means the declaration authored none, and the surface falls back to
    * the id rather than rendering a blank.
    */
-  display?: { name?: string };
+  display?: {
+    name?: string;
+    /** L834: `display.name` authored as a language map. */
+    name_map?: LanguageMap;
+    /**
+     * L779 `display.default_language`: the language of every plain-string
+     * display value. Absent means the declaration states none and the AS
+     * must not assume one (L857).
+     */
+    default_language?: string;
+  };
   /** Opaque revision identifier recorded into the grant. */
   version: string;
   /** Digest over the retrieved document, verified before the snapshot is trusted. */
@@ -437,9 +497,22 @@ export interface PdppAuthorizationResultV02 {
   grant: Grant;
 }
 
+/**
+ * The locked v0.1.0 client-visible authorization result (spec-core L1413, AS
+ * item 32): `{ type, grant }` with the complete immutable grant, never the
+ * lossy projection above. `type` is `https://pdpp.dev/data-access`; a grant
+ * issued under the development alias carries the alias type.
+ */
+export interface PdppAuthorizationResult {
+  type: typeof PDPP_DATA_ACCESS_TYPE | typeof PDPP_DATA_ACCESS_TYPE_CANDIDATE;
+  grant: Grant;
+}
+
 /** Either revision's element, as it appears in `authorization_details`. */
 export type PdppAuthorizationEntry =
-  PdppAuthorizationDetail | PdppAuthorizationResultV02;
+  | PdppAuthorizationDetail
+  | PdppAuthorizationResult
+  | PdppAuthorizationResultV02;
 
 /**
  * RFC 7662 introspection response with the PDPP extension members. An inactive
@@ -465,11 +538,24 @@ export interface PdppIntrospectionResponse {
    * which is why this is the same projection the token response uses.
    */
   authorization_details?: PdppAuthorizationEntry[];
+  /**
+   * RS-only (spec-core §8, L2002): each handle the token can use → the
+   * instance the RS stores. Never returned to a client.
+   */
+  pdpp_instance_bindings?: PdppInstanceBinding[];
 }
 
 /** Why a token did not resolve. Drives the RS error; never echoed to the client. */
 export type InactiveReason =
-  "unknown" | "expired" | "revoked" | "grant_revoked" | "grant_expired";
+  | "unknown"
+  | "expired"
+  | "revoked"
+  | "grant_revoked"
+  | "grant_expired"
+  | "unsupported_legacy_shape"
+  /** Core 2010: the grant's `required_fields` floor fails the RS's checks. */
+  | "grant_invalid"
+  | "unsupported_version";
 
 /**
  * The co-located equivalent of an introspection call. The RS resolves a token
@@ -484,18 +570,241 @@ export interface PdppTokenContext {
   instanceIds?: string[];
   /** Owner tokens only. The AS and RS enforce this source scope directly. */
   sourceId?: string;
-  /** Client tokens only. An owner token carries no grant. */
+  /**
+   * Client tokens only. An owner token carries no grant. This is the RS
+   * enforcement view: its `instance_ids` are the instances the RS stores.
+   */
   grant?: Grant;
   clientId?: string;
   expiresAt?: string;
   inactiveReason?: InactiveReason;
+  /**
+   * AS item 29: stored instance → this client's pairwise handle, for a grant
+   * issued with pairwise handles. The RS shows a client only these handles
+   * (record and tombstone `instance_id`, blob `fetch_url`) and resolves the
+   * client's `instance_id` parameter through them. Absent: the client's
+   * handles are the stored instance ids (owner tokens, older grants).
+   */
+  clientInstanceHandles?: Record<string, string>;
+}
+
+/** spec-core §8 `pdpp_instance_bindings` entry (RS-only). */
+export interface PdppInstanceBinding {
+  source_id: string;
+  /** Client tokens: the stream the handle authorizes. */
+  stream?: string;
+  /** The handle the token's holder uses. */
+  instance_id: string;
+  /** Opaque: the instance the RS stores. */
+  rs_instance: string;
 }
 
 export type GrantStatus = "active" | "expired" | "revoked";
 
-/** Explicit opt-in candidate profile; unknown versions retain current behavior. */
-export function grantIsCandidate(
-  grant: { version: string } | undefined,
+/**
+ * Whether a request type resolves under the locked PDPP Core v0.1.0 rules.
+ *
+ * The locked type `https://pdpp.dev/data-access` uses them by default. The
+ * development alias `…/candidate-0.1.0` (behind `protocolProfile:
+ * "candidate-0.1.0"`) uses the same rules. The pre-lock rule set that the
+ * plain type used to select is no longer reachable for new requests.
+ */
+export function usesLockedRules(type: string | undefined): boolean {
+  return (
+    type === PDPP_DATA_ACCESS_TYPE || type === PDPP_DATA_ACCESS_TYPE_CANDIDATE
+  );
+}
+
+/**
+ * Whether an issued grant carries the locked v0.1.0 shape.
+ *
+ * Locked grants use `version: "0.1.0"` (spec-core §7: "This contract requires
+ * exactly `0.1.0`"), the same value pre-lock grants carried, so they are told
+ * apart by shape: every StreamGrant of a locked grant carries a
+ * `required_fields` array (AS item 51: "Includes an empty array for an empty
+ * floor"). Candidate-alias grants carry their own version string.
+ */
+export function grantUsesLockedRules(
+  grant:
+    | {
+        version: string;
+        streams?: ReadonlyArray<{ required_fields?: unknown }>;
+      }
+    | undefined,
 ): boolean {
-  return grant?.version === PDPP_GRANT_VERSION_CANDIDATE;
+  if (!grant) return false;
+  if (grant.version === PDPP_GRANT_VERSION_CANDIDATE) return true;
+  return (
+    grant.version === PDPP_GRANT_VERSION &&
+    Array.isArray(grant.streams) &&
+    grant.streams.length > 0 &&
+    grant.streams.every((s) => Array.isArray(s.required_fields))
+  );
+}
+
+/**
+ * A persisted grant issued under the pre-lock rules: `0.1.0` without the
+ * locked shape. AS item 21 / §7 "Version layering": such state is rejected
+ * before use, missing facts are not reconstructed from current configuration,
+ * and fresh consent is required.
+ */
+/**
+ * Whether persisted grant state is a contract this build supports (§7
+ * "Version layering": "MUST reject any persisted authorization state whose
+ * version or shape it cannot validate against a supported contract").
+ * An allowlist: locked v0.1.0 shape, the candidate alias, or v0.2.
+ */
+/**
+ * Whether a grant version carries a major this build does not support.
+ * Supported grants are 0.x; a 1.x-or-later grant is answered
+ * 400 unsupported_version rather than as an inactive/legacy grant.
+ */
+export function hasUnsupportedGrantMajor(version: unknown): boolean {
+  if (typeof version !== "string") return false;
+  const match = /^(\d+)\./.exec(version);
+  return match !== null && Number(match[1]) >= 1;
+}
+
+export function isSupportedPersistedGrant(
+  grant:
+    | {
+        version: string;
+        streams?: ReadonlyArray<{ required_fields?: unknown }>;
+      }
+    | undefined,
+): boolean {
+  if (!grant) return false;
+  const supportedVersion =
+    grantUsesLockedRules(grant) || grant.version === PDPP_GRANT_VERSION_V02;
+  return supportedVersion && persistedGrantShapeProblem(grant) === null;
+}
+
+const isStr = (v: unknown): v is string => typeof v === "string" && v !== "";
+const isStrArray = (v: unknown): v is string[] =>
+  Array.isArray(v) && v.every((x) => typeof x === "string");
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * The first reason a persisted grant document cannot be interpreted as a
+ * grant of its declared version, or null. Core §7 "Version layering": a
+ * reader MUST reject persisted state whose shape it cannot validate, so a
+ * document that parses as JSON but lacks a member the enforcement path reads
+ * is refused here, not later at the point of use.
+ */
+export function persistedGrantShapeProblem(grant: unknown): string | null {
+  if (!isObj(grant)) return "grant is not an object";
+  for (const key of ["grant_id", "issued_at", "purpose_code"])
+    if (!isStr(grant[key])) return `${key} is missing`;
+  if (!isObj(grant.subject) || !isStr(grant.subject.id))
+    return "subject.id is missing";
+  if (!isObj(grant.client) || !isStr(grant.client.client_id))
+    return "client.client_id is missing";
+  if (
+    !isObj(grant.source) ||
+    !isStr(grant.source.kind) ||
+    !isStr(grant.source.id)
+  )
+    return "source is malformed";
+  if (
+    !isObj(grant.source_declaration) ||
+    !isStr(grant.source_declaration.version)
+  )
+    return "source_declaration.version is missing";
+  if (grant.access_mode !== "single_use" && grant.access_mode !== "continuous")
+    return "access_mode is not recognised";
+  if (grant.expires_at !== undefined && !isStr(grant.expires_at))
+    return "expires_at is malformed";
+  if (!Array.isArray(grant.streams)) return "streams is missing";
+  for (const stream of grant.streams) {
+    if (
+      !isObj(stream) ||
+      !isStr(stream.name) ||
+      !isStrArray(stream.instance_ids) ||
+      !isStrArray(stream.fields)
+    )
+      return "a stream grant is malformed";
+  }
+  if (grant.version === PDPP_GRANT_VERSION_V02) {
+    const requested = grant.requested;
+    if (!isObj(requested) || !Array.isArray(requested.streams))
+      return "requested selection is missing";
+    for (const r of requested.streams) {
+      if (
+        !isObj(r) ||
+        !isStr(r.name) ||
+        (r.necessity !== "required" && r.necessity !== "optional") ||
+        !isStrArray(r.fields)
+      )
+        return "a requested stream is malformed";
+    }
+    if (
+      requested.omitted_streams !== undefined &&
+      !isStrArray(requested.omitted_streams)
+    )
+      return "omitted_streams is malformed";
+  }
+  // Last, so a grant that is also malformed elsewhere keeps its legacy-shape
+  // answer: only a grant whose sole fault is the required-fields floor is
+  // answered with `grant_invalid` (see `isRequiredFieldsFault`).
+  if (!requiredFieldsAreValid(grant)) return REQUIRED_FIELDS_FAULT;
+  return null;
+}
+
+/** The `persistedGrantShapeProblem` result for a grant whose only fault is Core 2010's floor. */
+const REQUIRED_FIELDS_FAULT =
+  "a stream grant's required_fields are not a unique list within its fields";
+
+/**
+ * Core 2010-2012: every StreamGrant of a locked grant carries a
+ * `required_fields` array of unique strings, each also in that StreamGrant's
+ * `fields`; an absent member is not an empty set. Two shapes are exempt from the
+ * "carries" half. A 0.1.0 grant where no stream has the member at all is the
+ * pre-lock shape, a legacy grant (AS item 21) that fails as legacy. A 0.2.0
+ * grant is the private v0.2 contract, whose streams carry the member only when
+ * the request had a floor. A member that is present is always checked.
+ */
+function requiredFieldsAreValid(grant: Record<string, unknown>): boolean {
+  const streams = grant.streams as Array<Record<string, unknown>>;
+  const mustCarry =
+    grant.version === PDPP_GRANT_VERSION_CANDIDATE ||
+    (grant.version === PDPP_GRANT_VERSION &&
+      streams.some((s) => s.required_fields !== undefined));
+  return streams.every((s) => {
+    const floor = s.required_fields;
+    if (floor === undefined) return !mustCarry;
+    return (
+      isStrArray(floor) &&
+      new Set(floor).size === floor.length &&
+      floor.every((f) => (s.fields as string[]).includes(f))
+    );
+  });
+}
+
+/**
+ * Whether a persisted grant of a supported version fails only Core 2010's
+ * required-fields checks. The RS answers it 403 `grant_invalid`; every other
+ * unreadable grant stays `unsupported_legacy_shape`.
+ */
+export function isRequiredFieldsFault(grant: unknown): boolean {
+  if (!isObj(grant)) return false;
+  const version = grant.version;
+  const supported =
+    version === PDPP_GRANT_VERSION ||
+    version === PDPP_GRANT_VERSION_CANDIDATE ||
+    version === PDPP_GRANT_VERSION_V02;
+  return (
+    supported && persistedGrantShapeProblem(grant) === REQUIRED_FIELDS_FAULT
+  );
+}
+
+export function isPreLockGrant(
+  grant:
+    | {
+        version: string;
+        streams?: ReadonlyArray<{ required_fields?: unknown }>;
+      }
+    | undefined,
+): boolean {
+  return grant?.version === PDPP_GRANT_VERSION && !grantUsesLockedRules(grant);
 }

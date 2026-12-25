@@ -22,6 +22,11 @@ export function isSystemScope(scope: string): boolean {
   );
 }
 
+/** A granted pattern can cover concrete names, but cannot itself name a resource. */
+export function isDelegatedDataScope(scope: string): boolean {
+  return !scope.includes("*") && !isSystemScope(scope);
+}
+
 /**
  * Agent memory, written by the `remember` MCP tool as full snapshots of a
  * `{ records }` list. MCP clients may only be granted writes here, memory tools

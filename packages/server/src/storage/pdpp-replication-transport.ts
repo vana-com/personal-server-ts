@@ -123,7 +123,7 @@ export function createReplicaTransportWorker(
   const host: ReplicaEngineHost<C> = {
     compactCanonical: (bytes) =>
       sync(() => {
-        compactor.step(bytes);
+        if (receiver.sourceWriteOpen()) compactor.step(bytes);
       }),
     run,
     immediate: (effect) =>
@@ -139,6 +139,7 @@ export function createReplicaTransportWorker(
     cleanup: (effect) => {
       run(effect);
     },
+    assertPayloadWriteOpen: () => sync(() => receiver.assertSourceWriteOpen()),
     captureWrites: (effect) => sync(() => captureWrites(db, () => run(effect))),
     randomId: () => randomUUID(),
     door: {
@@ -188,7 +189,11 @@ export function createReplicaTransportWorker(
       const create = injected
         ? (deps.createStagingStore ?? createReplicaStagingStore)
         : createReplicaStagingStore;
-      const store = create({ db, ...input });
+      const store = create({
+        db,
+        ...input,
+        assertSourceWriteOpen: receiver.assertSourceWriteOpen,
+      });
       return {
         begin: (admission) => store.begin(admission),
         verify: (handle, expected) =>

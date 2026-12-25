@@ -31,6 +31,7 @@ import {
 } from "../../../core/src/localdb/legacy-import.js";
 import { createImportLedger } from "../../../core/src/localdb/import-ledger.js";
 import { migrate } from "../../../core/src/localdb/migrate.js";
+import { LOG_APPLY_JOURNAL_SCHEMA } from "../../../core/src/localdb/log-apply-journal.js";
 import { MIGRATIONS } from "../../../core/src/localdb/schema.js";
 import { unwriteRefusedRun } from "../../../core/src/localdb/unwrite.js";
 import type { ImportSource } from "../../../core/src/localdb/legacy-import-types.js";
@@ -104,6 +105,27 @@ const dropRetainedPiecesSchema = [
   { sql: "DROP TABLE IF EXISTS legacy_retirements" },
   { sql: "DROP TABLE IF EXISTS legacy_retire_manifests" },
   { sql: "DROP TABLE IF EXISTS legacy_retire_receipts" },
+];
+const dropLogApplyJournal = LOG_APPLY_JOURNAL_SCHEMA.flatMap((sql) => {
+  const object = /^CREATE (TABLE|TRIGGER) (\w+)/.exec(sql);
+  return object ? [{ sql: `DROP ${object[1]} IF EXISTS ${object[2]}` }] : [];
+})
+  .reverse()
+  .concat({ sql: "ALTER TABLE write_ctx DROP COLUMN log_apply_recording" });
+const dropInterruptedPublicationSchema = [
+  { sql: "DROP INDEX IF EXISTS interrupted_publications_pending" },
+  { sql: "ALTER TABLE run_streams DROP COLUMN publication_attempt_outcome" },
+  { sql: "ALTER TABLE run_streams DROP COLUMN publication_attempt" },
+];
+// The blob names each staged row holds, written by run intake.
+const dropRunBlobNamesSchema = [
+  // A later migration made the heads a device with sync off commits.
+  { sql: "DROP TRIGGER IF EXISTS view_local_heads_ai" },
+  { sql: "DROP TRIGGER IF EXISTS view_local_heads_ad" },
+  { sql: "DROP TABLE IF EXISTS local_heads" },
+  { sql: "DROP TRIGGER IF EXISTS run_rows_blob_names_ad" },
+  { sql: "DROP TABLE IF EXISTS run_blob_names_unindexed" },
+  { sql: "DROP TABLE IF EXISTS run_blob_names" },
 ];
 const drivers: SqlDriver[] = [];
 afterEach(async () => {
@@ -986,6 +1008,7 @@ describe("view changes", () => {
     );
     expect(viewMigration).toBeGreaterThan(0);
     await raw.batch([
+      ...dropLogApplyJournal,
       ...added.map((t) => ({ sql: `DROP TRIGGER ${t.name}` })),
       { sql: "DROP TABLE view_versions" },
       // Later migrations add the apply_partial column and the log's tables.
@@ -1033,6 +1056,8 @@ describe("view changes", () => {
       { sql: "ALTER TABLE stream_versions DROP COLUMN profile_version" },
       { sql: "ALTER TABLE record_changes DROP COLUMN publish_blocked_reason" },
       { sql: "ALTER TABLE run_streams DROP COLUMN publish_blocked_reason" },
+      ...dropInterruptedPublicationSchema,
+      ...dropRunBlobNamesSchema,
       ...dropRawEndSchema,
       ...dropJoinSchema,
       { sql: `PRAGMA user_version = ${viewMigration}` },
@@ -1089,6 +1114,9 @@ describe("view changes", () => {
     // the per-stream head path and the consumed-head columns, and its version
     // rows had no stream meta.
     await raw.batch([
+      ...dropLogApplyJournal,
+      ...dropInterruptedPublicationSchema,
+      ...dropRunBlobNamesSchema,
       ...dropRawEndSchema,
       ...dropJoinSchema,
       ...dropBootstrapSchema,
@@ -1210,6 +1238,9 @@ describe("view changes", () => {
     );
     expect(MIGRATIONS[metaMigration]).toHaveLength(3);
     await raw.batch([
+      ...dropLogApplyJournal,
+      ...dropInterruptedPublicationSchema,
+      ...dropRunBlobNamesSchema,
       ...dropRawEndSchema,
       ...dropJoinSchema,
       ...dropBootstrapSchema,

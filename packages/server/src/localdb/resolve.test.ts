@@ -27,7 +27,8 @@ import { openLocalDb } from "../../../core/src/localdb/open.js";
 import { connectionQueue } from "../../../core/src/localdb/queue.js";
 import { createLocalHistory } from "../../../core/src/localdb/history.js";
 import { createLocalListing } from "../../../core/src/localdb/listing.js";
-import { createLocalResolver } from "../../../core/src/localdb/resolve.js";
+import { createStreamScopeResolver } from "../../../core/src/stream-sync-read/scope-resolution.js";
+import { createLocalResolver as createResolver } from "../../../core/src/localdb/device-resolve.js";
 import type { LocalSyncDeps } from "../../../core/src/localdb/deps.js";
 import { readerOf, type SqlDriver } from "../../../core/src/localdb/driver.js";
 import {
@@ -50,7 +51,7 @@ const mocked = vi.hoisted(() => ({
   apply: vi.fn(async () => []),
   project: vi.fn(),
 }));
-vi.mock("../../../core/src/localdb/apply.js", () => ({
+vi.mock("../../../core/src/localdb/device-apply.js", () => ({
   applyConnection: mocked.apply,
 }));
 
@@ -114,6 +115,22 @@ afterEach(async () => {
   for (const dir of dirs.splice(0))
     rmSync(dir, { recursive: true, force: true });
 });
+const fixtureScopeResolver = createStreamScopeResolver([
+  {
+    connector: CONNECTOR,
+    sourceId: `https://registry.pdpp.dev/sources/${CONNECTOR}`,
+    streams: ["items", "parents", "children", "x", "y"],
+  },
+]);
+function createLocalResolver(
+  deps: Parameters<typeof createResolver>[0],
+  parts: Parameters<typeof createResolver>[1],
+) {
+  return createResolver(deps, {
+    streamScopes: () => fixtureScopeResolver,
+    ...parts,
+  });
+}
 const input = (
   scope = "pdpp.fixture-source.items",
   extra: Partial<ResolveInput> = {},
@@ -352,11 +369,13 @@ describe("local resolve", () => {
         dataStatus: "incomplete",
       },
     ]);
+    // The caller decides who reads an installed incomplete head: without the
+    // flag a grantee is served complete heads only; with it (the MCP grant
+    // read path) the same installed records.
+    expect(verdict(await f.resolver.resolve(input(undefined)))).toBe("no_data");
     expect(
-      verdict(
-        await f.resolver.resolve(input(undefined, { includeIncomplete: true })),
-      ),
-    ).toBe("no_data");
+      await f.resolver.resolve(input(undefined, { includeIncomplete: true })),
+    ).toMatchObject({ kind: "view", complete: false });
     const read = await f.resolver.resolve(
       input(undefined, { isOwnerView: true, includeIncomplete: true }),
     );
@@ -1268,35 +1287,56 @@ describe("local resolve", () => {
     expect(f.visited).not.toHaveBeenCalled();
   });
 
-  it("serves the local records when an incomplete version follows the retained complete one", async () => {
-    const f = await fixture();
-    await f.connection();
-    await f.head("items", { version: 1 });
-    // The log merges per key: the rows of the complete version stay in
-    // `records` under the newer, incomplete one, beside the rows it adds.
-    const original = { id: "original", value: "retained" };
-    const added = { id: "added", value: "partial" };
-    await f.db.batch(
-      [original, added].map((value, i) => ({
-        sql: `INSERT INTO records
+  it.each([
+    ["a grantee", {}],
+    [
+      "an owner requiring completeness",
+      {
+        isOwnerView: true,
+        includeIncomplete: true,
+        requireComplete: true,
+      },
+    ],
+  ] as const)(
+    "serves the local records to %s when an incomplete version follows the retained complete one",
+    async (_reader, options) => {
+      const f = await fixture();
+      await f.connection();
+      await f.head("items", { version: 1 });
+      // The log merges per key: the rows of the complete version stay in
+      // `records` under the newer, incomplete one, beside the rows it adds.
+      const original = { id: "original", value: "retained" };
+      const added = { id: "added", value: "partial" };
+      await f.db.batch(
+        [original, added].map((value, i) => ({
+          sql: `INSERT INTO records
         (connection_id, stream, pk_hash, record_key, stamp_o, stamp_r, body, body_sha256)
         VALUES ('c1', 'items', ?, ?, ?, 'run', ?, 'body-hash')`,
-        params: [`hash-${i}`, value.id, 1000 * (i + 1), JSON.stringify(value)],
-      })),
-    );
-    await f.head("items", { version: 2, complete: false });
-    const result = await f.resolver.resolve(input());
-    expect(result.kind).toBe("view");
-    if (result.kind !== "view") throw new Error("missing retained view");
-    // The rows served are the installed version's.
-    expect(result.served?.version).toBe(2);
-    expect((await drain(result)).data.records).toEqual([original, added]);
-    // No complete version above the deletion floor: nothing is served.
-    await f.db.batch([
-      { sql: "UPDATE stream_state SET last_delete_version = 1" },
-    ]);
-    expect(verdict(await f.resolver.resolve(input()))).toBe("no_data");
-  });
+          params: [
+            `hash-${i}`,
+            value.id,
+            1000 * (i + 1),
+            JSON.stringify(value),
+          ],
+        })),
+      );
+      await f.head("items", { version: 2, complete: false });
+      const result = await f.resolver.resolve(input(undefined, options));
+      expect(result.kind).toBe("view");
+      if (result.kind !== "view") throw new Error("missing retained view");
+      // The rows served are the installed version's.
+      expect(result.served?.version).toBe(2);
+      expect((await drain(result)).data.records).toEqual([original, added]);
+      expect(result.complete).toBeUndefined();
+      // No complete version above the deletion floor: nothing is served.
+      await f.db.batch([
+        { sql: "UPDATE stream_state SET last_delete_version = 1" },
+      ]);
+      expect(verdict(await f.resolver.resolve(input(undefined, options)))).toBe(
+        "no_data",
+      );
+    },
+  );
 
   it("#573 exercises the 3 x 5 x 2 JSON matrix; foreign and older images never win", async () => {
     const f = await fixture();

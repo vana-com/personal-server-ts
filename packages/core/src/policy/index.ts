@@ -1,7 +1,6 @@
 export {
   verifyDataReadPolicy,
   resolveDataListGrantScopes,
-  parseGrantExpiresAtSeconds,
   type DataListPolicyInput,
   type DataListPolicyPorts,
   type DataReadPolicyInput,
@@ -10,6 +9,7 @@ export {
 export {
   deriveBuilderId,
   verifySignedArtifacts,
+  verifyHistoricalGrantSignatures,
   type SignedArtifactInput,
   type SignedBuilder,
   type SignedGrant,

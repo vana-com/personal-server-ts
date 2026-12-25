@@ -1,5 +1,6 @@
 import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 import type { DeleteDataPort } from "../../../core/src/ports/index.js";
+import type { SaveWorkAdmission } from "../../../core/src/localdb/save-work-admission.js";
 import type { LegacyRetirePipelinePorts } from "../../../core/src/localdb/legacy-retire-pipeline.js";
 // A shared world for log-protocol tests: one fake gateway and one blob store,
 // and any number of devices of one owner, each with its own real SQLite and the
@@ -154,8 +155,9 @@ export async function world(options: {
     deviceId: string,
     hooks: {
       beforePut?: (key: string) => Promise<void>;
+      saveWorkAdmission?: SaveWorkAdmission;
       /** Awaited before a blob is returned: stops an apply where it fetches. */
-      beforeGet?: (key: string) => Promise<void>;
+      beforeGet?: (key: string, signal?: AbortSignal) => Promise<void>;
       /** Test-only arrival barrier, before entering the real listing coalescer. */
       beforeListStreamRows?: (connector: string) => Promise<void>;
       /** A host that serves a first load's applied parts while it fills. */
@@ -170,6 +172,8 @@ export async function world(options: {
        * segment makes an apply fetch and commit one segment at a time.
        */
       maxBytesInFlight?: number;
+      /** Connector-level cleanup that runs after a delete intent is durable. */
+      eraseLegacy?: (connector: string) => Promise<void>;
       /** The host's hash and cipher port (`LocalSyncDeps.streamCrypto`). */
       streamCrypto?: StreamCryptoPort;
       /** The host's ports for erasing a deleted connection's log objects. */
@@ -186,14 +190,23 @@ export async function world(options: {
        * device can `restart`: a new process over the same database.
        */
       dbFile?: string;
+      /** The device runs with cloud sync off (`createLocalSync`'s `localOnly`). */
+      localOnly?: boolean;
+      batch?: (
+        statements: Parameters<SqlDriver["batch"]>[0],
+        commit: SqlDriver["batch"],
+      ) => ReturnType<SqlDriver["batch"]>;
     } = {},
   ) {
     const identity = { owner: OWNER, network: "test", deviceId };
-    const db = await openLocalDb(
+    const raw =
       options.database?.(deviceId) ??
-        openBetterSqlite3(hooks.dbFile ?? ":memory:"),
-      identity,
-    );
+      openBetterSqlite3(hooks.dbFile ?? ":memory:");
+    if (hooks.batch) {
+      const physical = raw.batch.bind(raw);
+      raw.batch = (statements) => hooks.batch!(statements, physical);
+    }
+    const db = await openLocalDb(raw, identity);
     drivers.push(db);
     const puts: string[] = [];
     const gets: string[] = [];
@@ -253,9 +266,9 @@ export async function world(options: {
                 ...DEFAULT_STORAGE_ACCESS_POLICY,
                 maxBytesInFlight: hooks.maxBytesInFlight,
               }),
-        async get(key) {
+        async get(key, signal?: AbortSignal) {
           gets.push(key);
-          await hooks.beforeGet?.(key);
+          await hooks.beforeGet?.(key, signal);
           return trace
             ? trace.track("get", "", () => innerBlobs.get(key))
             : innerBlobs.get(key);
@@ -295,6 +308,10 @@ export async function world(options: {
         : {}),
     };
     const syncOptions = {
+      ...(hooks.saveWorkAdmission && {
+        saveWorkAdmission: hooks.saveWorkAdmission,
+      }),
+      ...(hooks.eraseLegacy ? { eraseLegacy: hooks.eraseLegacy } : {}),
       ...(hooks.erasure ? { erasure: hooks.erasure } : {}),
       ...(hooks.legacyRetire ? { legacyRetire: hooks.legacyRetire } : {}),
       ...(hooks.legacyDelete ? { legacyDelete: hooks.legacyDelete } : {}),
@@ -304,6 +321,13 @@ export async function world(options: {
       ...(hooks.deleteRetryMs ? { deleteRetryMs: hooks.deleteRetryMs } : {}),
       // A digest `<connector>@<version>` names a connector version; a bare
       // connector name is version 1.
+      streamScopeDeclarations: [
+        {
+          connector: CONNECTOR,
+          sourceId: `https://registry.pdpp.dev/sources/${CONNECTOR}`,
+          streams: names,
+        },
+      ],
       resolveArtifact: (digest) => ({
         connector: digest.split("@")[0]!,
         version: digest.split("@")[1] ?? "1",
@@ -319,14 +343,21 @@ export async function world(options: {
         })),
       }),
     };
-    const sync = createLocalSync(deps, syncOptions);
+    const sync = createLocalSync(deps, {
+      ...syncOptions,
+      ...(hooks.localOnly ? { localOnly: true } : {}),
+    });
     /**
      * The process ends and starts again over the same database file: a new
      * handle, a new queue and a new sync, with this device's ports. Nothing
-     * the old process held in memory is left.
+     * the old process held in memory is left. `localOnly` is the cloud sync
+     * setting the new process starts with (default: the device's own). The
+     * device's `run`, `cycle` and reads go to the newest process.
      */
     let live: { db: typeof db; sync: typeof sync } = { db, sync };
-    const restart = async () => {
+    const restart = async (
+      setting: { localOnly?: boolean } = { localOnly: hooks.localOnly },
+    ) => {
       if (!hooks.dbFile) throw new Error("a restart needs a dbFile");
       await live.sync.close();
       const at = drivers.indexOf(live.db);
@@ -341,7 +372,10 @@ export async function world(options: {
         db: reopened,
         queue: connectionQueue(),
       };
-      const restarted = createLocalSync(next, syncOptions);
+      const restarted = createLocalSync(next, {
+        ...syncOptions,
+        ...(setting.localOnly ? { localOnly: true } : {}),
+      });
       live = { db: reopened, sync: restarted };
       return { db: reopened, deps: next, sync: restarted };
     };
@@ -362,7 +396,7 @@ export async function world(options: {
       // Clock-boundary regressions inject the production clock separately.
       deps.stampClock.refresh(Math.max(clock, opts.observedAt ?? 0));
       const connector = opts.connector ?? CONNECTOR;
-      return sync.intake.begin(runId, {
+      return live.sync.intake.begin(runId, {
         connector,
         artifactDigest:
           opts.version === undefined
@@ -418,7 +452,7 @@ export async function world(options: {
       } = {},
     ) => {
       const begun = await begin(runId, opts);
-      await sync.intake.batch(runId, {
+      await live.sync.intake.batch(runId, {
         batch: 0,
         records: records.map(
           ({ stream, id, v, pad, padWith, blobId, remove }) => ({
@@ -438,7 +472,7 @@ export async function world(options: {
         ),
       });
       if (opts.blob)
-        await sync.blobs.put({
+        await live.sync.blobs.put({
           runId,
           sha256: opts.blob.hash,
           mimeType: "application/octet-stream",
@@ -447,7 +481,7 @@ export async function world(options: {
       await opts.during?.();
       const selected = opts.selected ?? names;
       const covered = opts.covered ?? selected;
-      await sync.intake.end(
+      await live.sync.intake.end(
         runId,
         endRequest({
           lastBatch: 0,
@@ -467,21 +501,25 @@ export async function world(options: {
       return begun;
     };
     const cycle = async () => {
-      const report = await sync.cycle();
+      const report = await live.sync.cycle();
       const failed = report.connections.find((c) => c.error !== null);
       if (failed) throw new Error(`cycle failed: ${failed.error}`);
       return report;
     };
     const records = async () =>
       (
-        await db.query<{ stream: string; record_key: string; body: string }>(
+        await live.db.query<{
+          stream: string;
+          record_key: string;
+          body: string;
+        }>(
           "SELECT stream, record_key, body FROM records ORDER BY stream, record_key",
         )
       ).map((r) => `${r.stream}/${r.record_key}=${r.body}`);
     /** Every column the log promises a caught-up reader agrees on. */
     const rows = async () =>
       (
-        await db.query<{
+        await live.db.query<{
           stream: string;
           record_key: string;
           body: string;
@@ -495,7 +533,7 @@ export async function world(options: {
       ).map((r) => JSON.stringify(r));
     const position = async () =>
       (
-        await db.query<{ position: number }>(
+        await live.db.query<{ position: number }>(
           "SELECT position FROM log_state WHERE connection_id = ?",
           [CONNECTION_ID],
         )

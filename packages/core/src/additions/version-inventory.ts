@@ -93,9 +93,7 @@ export function fingerprintVersionInventory(
     expectedVersion: row.expectedVersion,
     dataHash: row.dataHash,
     metadataHash: row.metadataHash,
-    status: ["confirmed", "finalized"].includes(row.status)
-      ? "settled"
-      : row.status,
+    status: normalizeInventoryStatus(row.status),
   });
   const head = snapshot.head;
   return keccak256(
@@ -112,6 +110,20 @@ export function fingerprintVersionInventory(
       }),
     ),
   );
+}
+
+function normalizeInventoryHead(head: InventoryHead | null) {
+  if (!head) return null;
+  const normalized = normalizeInventoryStatus(head.status);
+  // A literal unrecognized status named "settled" is not a known final status.
+  return {
+    ...head,
+    status: normalized === head.status ? [head.status] : [normalized, true],
+  };
+}
+
+function normalizeInventoryStatus(status: string): string {
+  return status === "confirmed" || status === "finalized" ? "settled" : status;
 }
 
 /** Inventory reads accept the owner or a currently registered same-owner server. */
@@ -250,7 +262,8 @@ export function createVersionInventoryClient(options: {
       });
       if (
         count > 0 &&
-        JSON.stringify(head) !== JSON.stringify(result.data.head)
+        JSON.stringify(normalizeInventoryHead(head)) !==
+          JSON.stringify(normalizeInventoryHead(result.data.head))
       )
         throw new Error("Gateway inventory head changed during traversal");
       head = result.data.head;

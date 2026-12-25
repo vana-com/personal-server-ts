@@ -1,11 +1,16 @@
+import type { SourceDeleteAdmission } from "./source-delete-admission.js";
 import type { StampClock } from "../stream-sync/stamp-clock.js";
 import type { AttemptFailures } from "./partial-load.js";
 import type { SqlDriver } from "./driver.js";
+import type { SaveWorkAdmission } from "./save-work-admission.js";
 import type { connectionQueue } from "./queue.js";
 import type {
+  StreamSyncBlobReader,
   StreamSyncBlobs,
   StreamSyncKeyPorts,
+  StreamSyncKeyReader,
   StreamSyncRegistry,
+  StreamSyncRegistryReader,
   StreamSyncSigner,
 } from "../stream-sync/ports.js";
 import type { StreamCryptoPort } from "../stream-sync/crypto-port.js";
@@ -32,6 +37,18 @@ export interface LocalSyncDeps {
    */
   readonly attemptFailures?: AttemptFailures;
   readonly queue: ConnectionQueue;
+  /** Only account passes get this gate. Admit each new phase before any
+   * connection slot, and let its own queue turns and recovery finish. */
+  readonly admitBackgroundPhase?: SaveWorkAdmission["background"];
+  /**
+   * Removes the copy the host made of this database before an upgrade. Called
+   * by everything that deletes an owner's data, as the copy still holds it. A
+   * host that makes no such copy passes nothing.
+   */
+  readonly dropUpgradeBackup?: () => Promise<void>;
+  /** The full server can have a source delete owed across the switch to stream sync. */
+  readonly sourceAdmission?: SourceDeleteAdmission;
+  readonly resumeSourceDeletes?: () => Promise<void>;
   readonly ownerAddress: `0x${string}`;
   readonly registry: StreamSyncRegistry;
   readonly blobs: StreamSyncBlobs;
@@ -91,6 +108,27 @@ export interface LocalSyncDeps {
    */
   readonly keyedFirstLoad?: boolean;
 }
+
+/**
+ * What loading and reading need: `LocalSyncDeps` without the signer and with
+ * ports that cannot write to the gateway or storage. The modules that only
+ * load or read take this type, so a write added to one does not compile.
+ */
+export type LocalReadDeps = Omit<
+  LocalSyncDeps,
+  | "registry"
+  | "blobs"
+  | "keys"
+  | "signer"
+  | "stampClock"
+  | "recordsCommitted"
+  | "publishWhileCollecting"
+  | "partTargetBytes"
+> & {
+  readonly registry: StreamSyncRegistryReader;
+  readonly blobs: StreamSyncBlobReader;
+  readonly keys: StreamSyncKeyReader;
+};
 
 /** The one call every commit of local rows makes (run end, import). */
 export function announceRecordsCommitted(deps: LocalSyncDeps): void {

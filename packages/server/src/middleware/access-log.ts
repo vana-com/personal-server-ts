@@ -35,21 +35,25 @@ export function createAccessLogMiddleware(
     const scope = c.req.param("scope") ?? "unknown";
 
     try {
-      await writer.write({
-        logId: randomUUID(),
-        grantId,
-        builder: auth.signer,
-        action: "read",
-        scope,
-        timestamp: new Date().toISOString(),
-        ipAddress:
-          c.req.header("x-forwarded-for") ??
-          c.req.header("x-real-ip") ??
-          "unknown",
-        userAgent: c.req.header("user-agent") ?? "unknown",
-      });
+      void writer
+        .write({
+          logId: randomUUID(),
+          grantId,
+          builder: auth.signer,
+          action: "read",
+          scope,
+          timestamp: new Date().toISOString(),
+          ipAddress:
+            c.req.header("x-forwarded-for") ??
+            c.req.header("x-real-ip") ??
+            "unknown",
+          userAgent: c.req.header("user-agent") ?? "unknown",
+        })
+        .catch(() => {
+          // A failed background write cannot change the successful response.
+        });
     } catch {
-      // Fire-and-forget: write failures don't affect response
+      // Also tolerate a writer that throws before returning a promise.
     }
   };
 }

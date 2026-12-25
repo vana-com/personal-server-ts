@@ -38,6 +38,66 @@
       }
     },
     {
+      "name": "explicitly no streams finished",
+      "valid": true,
+      "raw": {
+        "wireDialect": "connector-end-evidence/1",
+        "lastBatch": -1,
+        "selectedStreams": ["A", "B"],
+        "covered": ["A"],
+        "finished": [],
+        "errors": [],
+        "checkpoints": {},
+        "preflightExcludedStreams": [],
+        "detailCoverage": {},
+        "invalidDetailCoverageStreams": [],
+        "wholeStreamEvidence": [],
+        "done": {
+          "status": "succeeded"
+        }
+      }
+    },
+    {
+      "name": "finished is independent of covered",
+      "valid": true,
+      "raw": {
+        "wireDialect": "connector-end-evidence/1",
+        "lastBatch": -1,
+        "selectedStreams": ["A", "B"],
+        "covered": ["A"],
+        "finished": ["B"],
+        "errors": [],
+        "checkpoints": {},
+        "preflightExcludedStreams": [],
+        "detailCoverage": {},
+        "invalidDetailCoverageStreams": [],
+        "wholeStreamEvidence": [],
+        "done": {
+          "status": "succeeded"
+        }
+      }
+    },
+    {
+      "name": "reject an unselected finished stream",
+      "valid": false,
+      "raw": {
+        "wireDialect": "connector-end-evidence/1",
+        "lastBatch": -1,
+        "selectedStreams": ["A", "B"],
+        "covered": ["A"],
+        "finished": ["C"],
+        "errors": [],
+        "checkpoints": {},
+        "preflightExcludedStreams": [],
+        "detailCoverage": {},
+        "invalidDetailCoverageStreams": [],
+        "wholeStreamEvidence": [],
+        "done": {
+          "status": "succeeded"
+        }
+      }
+    },
+    {
       "name": "unknown dialect",
       "valid": false,
       "raw": {

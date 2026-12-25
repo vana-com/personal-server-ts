@@ -1,3 +1,5 @@
+import { createOwnerKeyring } from "@opendatalabs/personal-server-ts-core/keys";
+import { HOLD_FOR_TESTS } from "@opendatalabs/personal-server-ts-core/test-utils";
 import { testStampClock } from "../../../core/src/test-utils/stamp-clock.js";
 /**
  * A real legacy store (`index.db` and `data/` files) and a real server booted
@@ -28,10 +30,7 @@ import { createIndexManager } from "../storage/index-manager.js";
 import { openRecordStore } from "../pdpp/records-bootstrap.js";
 import { remoteFixture } from "./apply-fixture.test-utils.js";
 import type { DeclarationSnapshot } from "@opendatalabs/personal-server-ts-core/pdpp";
-import type {
-  LegacyWriteHold,
-  LegacyWriteSeal,
-} from "../../../core/src/storage/legacy-write-seal.js";
+import type { LegacyWriteSeal } from "../../../core/src/storage/legacy-write-seal.js";
 
 export const SOURCE_ID = "https://registry.pdpp.dev/connectors/github";
 export const CONNECTOR = "github";
@@ -142,7 +141,7 @@ export function writeLegacyStore(
           data: { note: `the old copy of ${scope}` },
         }),
       );
-      index.insert({} as LegacyWriteHold, {
+      index.insert(HOLD_FOR_TESTS, {
         fileId: null,
         path,
         scope,
@@ -268,7 +267,9 @@ export async function boot(
 ) {
   vi.stubEnv("PS_ACCESS_TOKEN", "node-database-fixture");
   vi.stubEnv("VANA_OWNER_PRIVATE_KEY", "");
-  const keys = createStreamSyncKeyPorts(await signature());
+  const keys = createStreamSyncKeyPorts(
+    createOwnerKeyring({ legacySignature: await signature() }),
+  );
   const remote = await remoteFixture(keys, CONNECTOR);
   const config = ServerConfigSchema.parse({
     tunnel: { enabled: false },
@@ -448,7 +449,9 @@ export async function direct(
     },
   );
   const remote = await remoteFixture(
-    createStreamSyncKeyPorts(await signature()),
+    createStreamSyncKeyPorts(
+      createOwnerKeyring({ legacySignature: await signature() }),
+    ),
     CONNECTOR,
   );
   const unexpected = async (): Promise<never> => {
@@ -469,7 +472,9 @@ export async function direct(
         }
       : remote.registry,
     blobs: remote.storage,
-    keys: createStreamSyncKeyPorts(await signature()),
+    keys: createStreamSyncKeyPorts(
+      createOwnerKeyring({ legacySignature: await signature() }),
+    ),
     signer: { signAddData: unexpected },
     logger: {
       info: (obj, message) => {

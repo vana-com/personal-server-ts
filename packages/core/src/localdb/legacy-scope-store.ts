@@ -160,14 +160,6 @@ function sourceIdsOf(body: unknown, into: Set<string>): void {
   }
 }
 
-/** The `source.id` a verified manifest document names, if any. */
-function manifestSourceId(document: string): string | undefined {
-  const parsed: unknown = JSON.parse(document);
-  const source = isObject(parsed) ? parsed.source : undefined;
-  const id = isObject(source) ? source.id : undefined;
-  return typeof id === "string" && id !== "" ? id : undefined;
-}
-
 function versionsNewestFirst(
   storage: LegacyScopeStorage,
   scope: string,
@@ -245,7 +237,7 @@ export function createLegacyScopeStore(
       const artifact = manifestArtifact(document);
       if (!artifact) continue;
       const { connector, version } = artifact.declarations;
-      const sourceId = manifestSourceId(document);
+      const { sourceId } = artifact;
       for (const declared of artifact.declarations.streams) {
         const key = `${connector}\0${declared.name}`;
         const list = index.get(key) ?? [];

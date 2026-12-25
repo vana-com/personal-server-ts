@@ -262,7 +262,6 @@ describe("createPsLiteRuntime", () => {
         accessLogs: "memory",
         config: "memory",
       },
-      owner: null,
       apiOrigin: "https://ps.local",
       gatewayUrl: null,
       gatewayConfig: null,
@@ -271,6 +270,27 @@ describe("createPsLiteRuntime", () => {
       active: true,
       checkedAt: "2026-05-08T00:00:00.000Z",
     });
+  });
+
+  it("retains owner only in the in-process handle", async () => {
+    const owner = "0x1111111111111111111111111111111111111111";
+    const runtime = createTestRuntime({
+      active: true,
+      serverOwner: owner,
+      identity: {
+        address: "0x2222222222222222222222222222222222222222",
+        publicKey: "0x04public",
+      },
+    });
+    const response = await runtime.fetch(
+      new Request("https://synthetic.example/health"),
+    );
+    const body = await response.json();
+    expect(response.status).toBe(200);
+    expect(body).not.toHaveProperty("owner");
+    expect(body.registration).not.toHaveProperty("ownerAddress");
+    expect(body.registration.registered).toBe(false);
+    expect(runtime.getOwnerAddress?.()).toBe(owner);
   });
 
   it("reports the request origin as the browser API origin", async () => {

@@ -149,6 +149,10 @@ export async function startPersonalServer(
         rootPath: options.rootPath,
         dataDir: options.dataDir,
         ownerSignature: options.ownerSignature,
+        // A host that passes sync off states the owner's storage choice
+        // (Desktop's "Only on this computer"). The merged config cannot tell
+        // that from the default, so an unstated choice changes nothing.
+        cloudStorageOff: options.configDefaults?.sync?.enabled === false,
         gatewayClient: options.gatewayClient,
         readFulfillmentReporter: options.readFulfillmentReporter,
         mcpOAuthApprovalUrl: options.mcpOAuthApprovalUrl,
@@ -215,7 +219,13 @@ export async function startPersonalServer(
     lastInfo = createPersonalServerInfoFromHealth({
       kind: "node",
       status,
-      health: body,
+      health: {
+        ...body,
+        owner: context.serverOwner ?? null,
+        registration: body.registration
+          ? { ...body.registration, ownerAddress: context.serverOwner }
+          : body.registration,
+      },
       localUrl: localOrigin,
       publicUrl: context.tunnelUrl ?? null,
       loopbackUrl: context.getLocalApprovalOrigin() ?? null,

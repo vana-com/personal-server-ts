@@ -793,7 +793,7 @@ describe("log protocol: compaction", () => {
     );
   });
 
-  it("a compaction races a writer's commit: the compare-and-set on the head decides, and every device converges", async () => {
+  it("a prepared compaction loses to another writer at the same position and every device converges", async () => {
     const w = await world({ streams: 2 });
     let armed = false;
     let raced = 0;
@@ -829,7 +829,7 @@ describe("log protocol: compaction", () => {
       observedAt: 9500,
     });
     await a.cycle();
-    expect(raced).toBe(1); // `a` built its compaction and uploaded its parts
+    expect(raced).toBe(1); // `a` attempted to attach its prepared parts.
 
     // `a` also PUT a segment for position before+1 before it lost the compare-
     // and-set; that blob is an orphan. The chain is what the final head's refs
@@ -845,12 +845,12 @@ describe("log protocol: compaction", () => {
     expect(Math.max(...all.keys())).toBe(before + 2);
     expect(won.operations.some((o) => o.stream === sName(1))).toBe(true);
     expect(loser.operations.some((o) => o.stream === sName(1))).toBe(false);
-    // Both sides folded the same prefix, so both name the same snapshot, and
-    // no other compaction exists in the chain.
-    expect(won.snapshot?.position).toBe(before);
-    expect(loser.base).toBe(before);
-    expect(loser.snapshot).toEqual(won.snapshot);
-    expect(loser.refs.map((r) => r.position)).toEqual([before + 1]);
+    // The other writer had no prepared fold. The rejected append must not
+    // carry its now-stale snapshot when it retries from the winning head.
+    expect(won.snapshot).toBeNull();
+    expect(loser.base).toBe(0);
+    expect(loser.snapshot).toBeNull();
+    expect(loser.refs.at(-1)?.position).toBe(before + 1);
 
     await b.cycle();
     const c = await w.device("c");

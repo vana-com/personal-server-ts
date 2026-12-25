@@ -1,3 +1,4 @@
+import type { GatewayGrantResponse } from "@opendatalabs/vana-sdk/browser";
 import {
   createInMemoryMcpConnectionStore,
   createMcpConnection,
@@ -10,6 +11,7 @@ import {
 } from "@opendatalabs/personal-server-ts-core/sync/account-mode";
 import type { LocalSync } from "@opendatalabs/personal-server-ts-core/localdb";
 import { createBearerTokenPsLiteAuth, createPsLiteRuntime } from "./runtime.js";
+import { createMockPsLiteGateway } from "./test-support/gateway.js";
 import {
   createMemoryPsLiteStorage,
   createMemoryPsLiteAccessLogStore,
@@ -35,6 +37,33 @@ it("Lite HTTP history and status use the same database facade and its counters",
   const getLocalSync = vi.fn(async () => local);
   const accessLog = createMemoryPsLiteAccessLogStore();
   const connections = createInMemoryMcpConnectionStore();
+  const grant: GatewayGrantResponse = {
+    id: "fixture-grant",
+    grantorAddress: owner,
+    granteeId: `0x${"2".repeat(64)}`,
+    scopes: ["memory.fixture", "write:memory.fixture"],
+    status: "confirmed",
+    addedAt: "2026-01-01T00:00:00.000Z",
+    expiresAt: null,
+    expired: false,
+    revokedAt: null,
+    revocationSignature: null,
+    paymentStatus: "paid",
+    paidAt: null,
+    paidBy: null,
+    grantVersion: "1",
+    settleTxHash: null,
+    settleSubmittedAt: null,
+    revocationTxHash: null,
+    revocationSubmittedAt: null,
+    fee: {
+      asset: "0x0000000000000000000000000000000000000000",
+      registrationFee: "0",
+      dataAccessFee: "0",
+      totalDue: "0",
+    },
+  };
+  const getGrant = vi.fn(async () => grant);
   const runtime = createPsLiteRuntime({
     accessLogReader: accessLog,
     accessLogWriter: accessLog,
@@ -49,12 +78,7 @@ it("Lite HTTP history and status use the same database facade and its counters",
       builderToken: "builder-fixture",
     }),
     // The MCP tools honour a grant only while the gateway still holds it.
-    gateway: {
-      getGrant: async (grantId: string) => ({
-        grantId,
-        scopes: ["memory.fixture", "write:memory.fixture"],
-      }),
-    } as never,
+    gateway: { ...createMockPsLiteGateway(), getGrant },
     accountModeAuthority: authority,
     active: true,
     localSync: getLocalSync,
@@ -81,38 +105,41 @@ it("Lite HTTP history and status use the same database facade and its counters",
   await approveMcpConnection(
     {
       connectionId: connection.connectionId,
-      grants: [
-        {
-          grantId: "fixture-grant",
-          scopes: ["memory.fixture", "write:memory.fixture"],
-        },
-      ],
+      grants: [{ grantId: grant.id, scopes: grant.scopes }],
     },
     { store: connections },
   );
-  const refused = await runtime.fetch(
-    new Request(`https://fixture.test/mcp/${connection.connectionToken}`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        Accept: "application/json, text/event-stream",
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: {
-          name: "remember",
-          arguments: { text: "fixture", scope: "memory.fixture" },
+  async function remember() {
+    const refused = await runtime.fetch(
+      new Request(`https://fixture.test/mcp/${connection.connectionToken}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          Accept: "application/json, text/event-stream",
         },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "remember",
+            arguments: { text: "fixture", scope: "memory.fixture" },
+          },
+        }),
       }),
-    }),
-  );
-  expect(refused.status).toBe(200);
-  const tool = JSON.parse((await refused.json()).result.content[0].text);
-  expect(tool).toMatchObject({
+    );
+    expect(refused.status).toBe(200);
+    return JSON.parse((await refused.json()).result.content[0].text);
+  }
+
+  expect(await remember()).toMatchObject({
     status: 409,
     errorCode: "STREAM_SYNC_WRITE_UNAVAILABLE",
+  });
+  getGrant.mockResolvedValue({ ...grant, scopes: ["memory.fixture"] });
+  expect(await remember()).toMatchObject({
+    error: "scope_not_granted",
+    requestScope: "write:memory.fixture",
   });
   await authority.close();
 });

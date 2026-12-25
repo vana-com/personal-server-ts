@@ -6,6 +6,7 @@ import { createLocalHistory } from "../../../core/src/localdb/history.js";
 import type { LocalSyncDeps } from "../../../core/src/localdb/deps.js";
 import type { SqlDriver } from "../../../core/src/localdb/driver.js";
 import { openLocalDb } from "../../../core/src/localdb/open.js";
+import { createStreamScopeResolver } from "../../../core/src/stream-sync-read/scope-resolution.js";
 import { openBetterSqlite3 } from "./better-sqlite3-driver.js";
 
 const SCOPE = "pdpp.test-source.events";
@@ -210,6 +211,31 @@ describe("local history versions", () => {
     ).resolves.toEqual({
       ok: false,
       reason: "deleted",
+    });
+  });
+
+  it("keeps native history when a manifest also declares the same source", async () => {
+    const { db, deps } = await fresh();
+    await seed(db);
+    const scopeResolver = createStreamScopeResolver([
+      {
+        connector: "test-browser",
+        sourceId: "https://registry.pdpp.dev/sources/test-source",
+        streams: ["events"],
+      },
+    ]);
+    const history = createLocalHistory(deps, {
+      streamScopes: () => scopeResolver,
+    });
+    await expect(
+      history.versions({ scope: SCOPE, limit: 20, offset: 0 }),
+    ).resolves.toMatchObject({
+      ok: true,
+      value: { versions: [item(6, OBSERVED_6)] },
+    });
+    await expect(history.lineage({ scope: SCOPE })).resolves.toMatchObject({
+      ok: true,
+      value: { version: 6 },
     });
   });
 

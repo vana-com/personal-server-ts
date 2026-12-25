@@ -8,8 +8,10 @@ import {
   type RunPublicationStatus,
   type RunStreamPublication,
 } from "../stream-sync/intake.js";
+import type { InterruptedPublicationOutcome } from "./log-publish-interrupted.js";
 import type { SqlDriver, SqlReader } from "./driver.js";
-import { streamFenceTrip } from "./fence.js";
+import { STREAM_FENCE_TRIP, type StreamFenceTrip } from "./fence.js";
+import { rowsPerStatement } from "./log-batch.js";
 
 export type LocalEndReceipt = Omit<EndResponse, "stuck">;
 
@@ -74,12 +76,15 @@ export async function readBeginReceipt(
 }
 
 type PublicationRow = {
+  run_id: string;
   run_state: "collecting" | "ended";
   connection_id: string;
   stream: string | null;
   decision: string | null;
   decision_reason: string | null;
   publication_state: RunPublicationState | null;
+  publication_attempt: string | null;
+  publication_attempt_outcome: InterruptedPublicationOutcome | null;
   publication_reason: string | null;
   published_generation: number | null;
   published_version: number | null;
@@ -89,8 +94,7 @@ type PublicationRow = {
   connection_generation: number | null;
   last_delete_version: number | null;
   delete_requested: number;
-  run_generation: number | null;
-  delete_snapshot: number | null;
+  fence_trip: StreamFenceTrip | null;
 };
 
 /**
@@ -106,21 +110,58 @@ export async function readPublicationStatus(
   runId: string,
   expect?: { readonly connector?: string },
 ): Promise<RunPublicationStatus> {
-  const rows = await db.query<PublicationRow>(
-    `SELECT r.state AS run_state, r.connection_id, rs.stream, rs.decision, rs.reason AS decision_reason,
+  return publicationStatus(
+    await readPublicationRows(db, [runId]),
+    runId,
+    expect,
+  );
+}
+
+export async function readPublicationStatuses(
+  db: SqlReader,
+  runIds: readonly string[],
+): Promise<ReadonlyMap<string, RunPublicationStatus>> {
+  const ids = [...new Set(runIds)];
+  const statuses = new Map<string, RunPublicationStatus>();
+  const batchSize = rowsPerStatement(1);
+  for (let offset = 0; offset < ids.length; offset += batchSize) {
+    const chunk = ids.slice(offset, offset + batchSize);
+    const byRun = new Map<string, PublicationRow[]>();
+    for (const row of await readPublicationRows(db, chunk)) {
+      let rows = byRun.get(row.run_id);
+      if (!rows) byRun.set(row.run_id, (rows = []));
+      rows.push(row);
+    }
+    for (const runId of chunk)
+      statuses.set(runId, publicationStatus(byRun.get(runId) ?? [], runId));
+  }
+  return statuses;
+}
+
+function readPublicationRows(db: SqlReader, runIds: readonly string[]) {
+  return db.query<PublicationRow>(
+    `SELECT r.run_id, r.state AS run_state, r.connection_id, rs.stream, rs.decision, rs.reason AS decision_reason,
             rs.publication_state, rs.publication_reason, rs.published_generation, rs.published_version,
             rs.published_data_hash, rs.published_watermark,
+            rs.publication_attempt, rs.publication_attempt_outcome,
             c.control_state, c.generation AS connection_generation,
-            s.last_delete_version, r.generation AS run_generation, rs.delete_snapshot,
+            s.last_delete_version, ${STREAM_FENCE_TRIP} AS fence_trip,
             EXISTS (SELECT 1 FROM delete_intents d WHERE d.connector = c.connector) AS delete_requested
        FROM runs r
        LEFT JOIN run_streams rs ON rs.run_id = r.run_id
        LEFT JOIN connections c ON c.connection_id = r.connection_id
        LEFT JOIN stream_state s ON s.connection_id = r.connection_id AND s.stream = rs.stream
-      WHERE r.run_id = ?
-      ORDER BY rs.stream`,
-    [runId],
+      WHERE r.run_id IN (${runIds.map(() => "?").join(",")})
+      ORDER BY r.run_id, rs.stream`,
+    runIds,
   );
+}
+
+function publicationStatus(
+  rows: readonly PublicationRow[],
+  runId: string,
+  expect?: { readonly connector?: string },
+): RunPublicationStatus {
   const first = rows[0];
   if (!first) throw new RunIntakeError("gone");
   if (expect?.connector !== undefined) {
@@ -144,7 +185,10 @@ export async function readPublicationStatus(
       row.decision === "noop" ||
       row.decision === "deferred",
   );
-  if (accepted.length === 0)
+  if (
+    accepted.length === 0 &&
+    !rows.some((row) => row.publication_attempt !== null)
+  )
     return { runId, state: "unknown", reason: "no_accepted_streams", streams };
   // One stream that is superseded, pending or unknown keeps the run from
   // reading as saved. Refused and discarded streams count: their work is gone.
@@ -179,6 +223,12 @@ function streamPublication(row: PublicationRow): RunStreamPublication {
     ...(reason !== null && { reason }),
     ...evidence,
   });
+  if (row.publication_attempt !== null) {
+    if (row.publication_attempt_outcome === null)
+      return result("pending", "registry_reply_unknown");
+    if (row.publication_attempt_outcome === "purged")
+      return result("superseded", "connection_deleted");
+  }
   if (row.decision === "refused" || row.decision === "discarded")
     return result(
       "superseded",
@@ -197,16 +247,10 @@ function streamPublication(row: PublicationRow): RunStreamPublication {
     // Pending work whose generation or delete snapshot was overtaken by an
     // applied reset or tombstone can never publish; say so now, with the
     // same facts the publish fence uses, rather than after the next pass.
-    const trip = streamFenceTrip({
-      runGeneration: row.run_generation,
-      deleteSnapshot: row.delete_snapshot ?? 0,
-      connectionGeneration: row.connection_generation ?? undefined,
-      lastDeleteVersion: row.last_delete_version ?? undefined,
-    });
-    if (trip !== undefined)
+    if (row.fence_trip !== null)
       return result(
         "superseded",
-        trip === "generation_moved_by_delete"
+        row.fence_trip === "generation_moved_by_delete"
           ? "generation_changed"
           : "stream_deleted",
       );
