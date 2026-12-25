@@ -27,6 +27,7 @@ import { controlScope } from "@opendatalabs/personal-server-ts-stream-sync";
 import type { RunIntake } from "../stream-sync/intake.js";
 import { RunIntakeError } from "../stream-sync/intake.js";
 import type { RawEndV1 } from "../stream-sync/raw-end.js";
+import { keyMatchesData } from "../storage/pdpp-records/record-key.js";
 import type { ConnectionLink } from "./connection-link.js";
 import { createLinkedRecordQuery } from "./connection-link.js";
 import type { SqlReader } from "./driver.js";
@@ -40,7 +41,7 @@ export type OwnerRecordDeleteResult =
       readonly reason: string;
       /**
        * Machine-readable: `namespaced_connection`, `no_verified_artifact`,
-       * `registry_unreachable`, `delete_not_applied`, or the run intake's
+       * `registry_unreachable`, `import_not_published`, `delete_not_applied`, or the run intake's
        * own error code.
        */
       readonly code: string;
@@ -70,6 +71,19 @@ export interface OwnerRecordDeleteDeps {
     connector: string,
     version: string | null,
   ) => string | undefined;
+}
+
+function hasKey(
+  recordKey: string,
+  data: Record<string, unknown>,
+  primaryKey: string[],
+): boolean {
+  try {
+    return keyMatchesData(recordKey, data, primaryKey);
+  } catch {
+    // The record lacks a field of that key.
+    return false;
+  }
 }
 
 export function createOwnerRecordDelete(
@@ -149,6 +163,31 @@ export function createOwnerRecordDelete(
         await deps.intake.abort(runId, "cancelled").catch(() => undefined);
         return { kind: "not_found" };
       }
+      // An ended import whose connector changed the stream's key has its rows
+      // here already, while the delete goes by the key the log has. Publishing
+      // that import settles which key it is.
+      const [selected] = await deps.db.query<{ primary_key: string }>(
+        "SELECT primary_key FROM run_streams WHERE run_id=? AND stream=?",
+        [runId, input.stream],
+      );
+      const data = JSON.parse(current.body) as Record<string, unknown>;
+      if (
+        selected &&
+        !hasKey(
+          input.recordKey,
+          data,
+          JSON.parse(selected.primary_key) as string[],
+        )
+      ) {
+        await deps.intake.abort(runId, "cancelled").catch(() => undefined);
+        return {
+          kind: "refused",
+          code: "import_not_published",
+          reason:
+            "An import that changes how these records are identified is still being saved; the delete was not made. Try again later; if it persists, disconnect the connection to remove its records.",
+          retryable: true,
+        };
+      }
       await deps.intake.batch(runId, {
         batch: 0,
         records: [
@@ -156,7 +195,7 @@ export function createOwnerRecordDelete(
             stream: input.stream,
             op: "delete",
             key: input.recordKey,
-            data: JSON.parse(current.body),
+            data,
           },
         ],
       });

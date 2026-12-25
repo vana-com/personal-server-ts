@@ -33,8 +33,8 @@ skipped segment again. `Before.cfg` is that design.
 7. No connector version refuses a record delete of the person. It is sent with
    the key and version the log has (`publish-plan.ts`).
 8. An older build refused such deletes, and kept no trace of the key. The read
-   of the log adds nothing to such a stream but the rows withdrawn at that
-   moment (`streamsWithHiddenDeletes`). `HoldsTheLog` is not claimed there.
+   of the log adds no key to such a stream, and brings the rows that are there
+   up to date (`streamsWithHiddenDeletes`). `HoldsTheLog` is not claimed there.
 
 ## Properties
 

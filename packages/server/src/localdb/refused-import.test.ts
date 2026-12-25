@@ -726,6 +726,33 @@ describe("a record the person deletes under an older connector version", () => {
     await everywhere("k=a", behind, keyed.sync);
   });
 
+  it("is asked for again while an import with another key is still being saved", async () => {
+    const { behind, everywhere } = await twoDevices();
+    const keyed = keyedBy(behind, ["v"]);
+    await (
+      await collect(keyed, "keyed", NEW, { k: "b" }, { whole: true })
+    )();
+    behind.deps.stampClock.refresh(++observed);
+    const remove = keyed.sync.ownerRecordDelete(
+      person,
+      (connector, version) => `${connector}@${version ?? OLD}`,
+    );
+    const request = {
+      instance: "handle",
+      stream: STREAMS[0]!,
+      recordKey: "b",
+    };
+    expect(await remove(request)).toMatchObject({
+      kind: "refused",
+      code: "import_not_published",
+      retryable: true,
+    });
+    // The import is refused at publish, and its row goes with it.
+    await keyed.sync.cycle();
+    expect(await remove(request)).toEqual({ kind: "not_found" });
+    await everywhere("k=a secret=a", behind, keyed.sync);
+  });
+
   it("does not let an import delete with an older version", async () => {
     const { updated, behind } = await twoDevices();
     const endCloud = await collect(updated, "cloud", NEW, { k: "b" });
@@ -781,8 +808,15 @@ describe("a record the person deletes under an older connector version", () => {
     expect(await shown(updated)).toEqual(both("k=b secret=a"));
   });
 
-  it("stays hidden, unsent, where an older build had refused it", async () => {
-    const { updated, behind } = await twoDevices({ dbFile: tempDbFile() });
+  /**
+   * An older build refused the person's delete here, and hides the record. A
+   * refused import has then taken over `k`, and the log is still to be read.
+   */
+  async function hiddenByAnOlderBuild(beforeGet?: (key: string) => void) {
+    const { updated, behind } = await twoDevices({
+      dbFile: tempDbFile(),
+      beforeGet: async (key: string) => beforeGet?.(key),
+    } as never);
     const endCloud = await collect(updated, "cloud", NEW, { k: "b" });
     await deleteAsPerson(behind, "secret");
     const ids = (
@@ -804,22 +838,58 @@ describe("a record the person deletes under an older connector version", () => {
       await removeAsOlderBuildsDid(behind, id, [STREAMS[i]!]);
     await behind.db.batch([{ sql: "DELETE FROM record_changes", params: [] }]);
     const next = await behind.restart();
-    const device = { ...behind, db: next.db, sync: next.sync } as Device;
+    const device = {
+      ...behind,
+      deps: next.deps,
+      db: next.db,
+      sync: next.sync,
+    } as Device;
     await device.sync.cycle();
     expect(await shown(device)).toEqual(both("k=b"));
-    // A refused import later reads the log again. The record stays hidden, and
-    // what that import took over comes back.
     const endNext = await collect(updated, "next", "0.3.40", { k: "d" });
     await (
       await collect(device, "refused", NEW, { k: "c" })
     )();
     await endNext();
     await updated.cycle();
+    return { updated, device };
+  }
+
+  it("stays hidden, unsent, where an older build had refused it", async () => {
+    const { updated, device } = await hiddenByAnOlderBuild();
+    // The refused import makes the device read the log again. The record stays
+    // hidden, and what that import took over comes back.
     await device.sync.cycle();
     expect(await shown(device)).toEqual(both("k=d"));
     await updated.cycle();
     expect(await shown(updated)).toEqual(both("k=d secret=a"));
   });
+
+  it.each([false, true])(
+    "stays hidden when the read of the log stops half way, and the retry takes the newest rows (an import in between: %s)",
+    async (imported) => {
+      let blocked = (_key: string) => false;
+      const { updated, device } = await hiddenByAnOlderBuild((key) => {
+        if (blocked(key)) throw new Error("storage is down");
+      });
+      await device.sync.apply();
+      const first = device.puts.find((key) => isSegment(key))!;
+      blocked = (key) => isSegment(key) && key !== first;
+      await device.sync.cycle().catch(() => {});
+      // Only the oldest segment was read.
+      expect(await shown(device)).toEqual(both("k=a"));
+      if (imported)
+        await (
+          await collect(device, "newer", "0.3.40", { k: "e" })
+        )();
+      blocked = () => false;
+      await device.sync.cycle();
+      const k = imported ? "e" : "d";
+      expect(await shown(device)).toEqual(both(`k=${k}`));
+      await updated.cycle();
+      expect(await shown(updated)).toEqual(both(`k=${k} secret=a`));
+    },
+  );
 
   it("is sent as the person's after a refused import that deleted it too", async () => {
     const { w, updated, behind } = await twoDevices();

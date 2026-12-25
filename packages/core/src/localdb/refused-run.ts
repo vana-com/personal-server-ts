@@ -217,7 +217,7 @@ function looksLikeOwnerDelete(row: RefusedRow): boolean {
  * app had said "deleted". The build kept no trace of which record it was, so
  * the log's row can neither be deleted there now nor told from a row that a
  * refused import removed. It must not come back here: the read of the log adds
- * nothing to such a stream but the rows withdrawn at this moment.
+ * no key to such a stream, it only brings the rows that are there up to date.
  */
 export async function streamsWithHiddenDeletes(
   db: SqlReader,

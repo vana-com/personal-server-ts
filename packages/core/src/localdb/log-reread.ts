@@ -21,7 +21,6 @@ import {
   type OperationBatch,
   type PassItem,
 } from "./log-batch.js";
-import { WITHDRAWN_KEYS } from "./merge.js";
 import { readLogState } from "./log-state.js";
 import {
   MAX_READS,
@@ -86,13 +85,18 @@ export async function rereadAppliedLog(
   const local = await readLogState(deps, connectionId);
 
   const hidden = await streamsWithHiddenDeletes(deps.db, connectionId);
-  const withdrawn = new Set(
+  // In such a stream only a key that has a row takes the log's: the record that
+  // was hidden has none. Not only the rows still withdrawn: a read that stopped
+  // half way may have put back an older row of the key, and the newer one is
+  // still to come. The merge goes by stamp, so a newer local row stays.
+  const present = new Set(
     hidden.size === 0
       ? []
       : (
           await deps.db.query<{ stream: string; pk_hash: string }>(
-            WITHDRAWN_KEYS,
-            [connectionId],
+            `SELECT stream, pk_hash FROM records
+              WHERE connection_id = ? AND stream IN (SELECT value FROM json_each(?))`,
+            [connectionId, JSON.stringify([...hidden])],
           )
         ).map((row) => `${row.stream}|${row.pk_hash}`),
   );
@@ -163,7 +167,7 @@ export async function rereadAppliedLog(
                 (one) =>
                   one.kind !== "upsert" ||
                   !hidden.has(one.stream) ||
-                  withdrawn.has(`${one.stream}|${one.pkHash}`),
+                  present.has(`${one.stream}|${one.pkHash}`),
               )
             : [];
         read += 1;

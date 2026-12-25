@@ -21,6 +21,10 @@ import { oweLogRead, refuseInReceipt } from "./refused-run.js";
  * have skipped a row under the run's. Otherwise all it wrote were new keys, and
  * its rows just go. A connector that keeps importing with a changed key is
  * refused each time, and would read the whole log each time for nothing.
+ * Not covered: a key is known by its values, not its fields. If a changed key
+ * gives one record the values that another had under the old key, and the row
+ * was saved again in between, this can take the row for a new one and skip a
+ * read that was needed.
  *
  * A run that was admitting (`runs.admitting`, fixed at begin) admitted its rows
  * into `records` as they arrived, so they are not only its own: a newer run

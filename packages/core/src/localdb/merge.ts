@@ -512,9 +512,5 @@ export function settleWithdrawnRows(
       };
 }
 
-/** The keys of the rows still withdrawn, by stream. */
-export const WITHDRAWN_KEYS = `SELECT stream, pk_hash FROM records
-  WHERE connection_id = ? AND stamp_o = ${WITHDRAWN_O}`;
-
 export const HAS_WITHDRAWN_ROWS = `EXISTS (SELECT 1 FROM records
   WHERE connection_id = ? AND stamp_o = ${WITHDRAWN_O})`;
