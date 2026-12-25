@@ -11,6 +11,28 @@ function isConfigObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/** A setting that the person has to correct. Its message is the whole answer: no stack trace is needed. */
+export class InvalidSettingError extends Error {
+  override name = "InvalidSettingError";
+}
+
+/** Reads an on/off setting. An empty value means off, as before. */
+function parseBooleanEnv(name: string, value: string): boolean {
+  switch (value.toLowerCase()) {
+    case "true":
+    case "1":
+      return true;
+    case "false":
+    case "0":
+    case "":
+      return false;
+    default:
+      throw new InvalidSettingError(
+        `${name} is set to ${JSON.stringify(value)}, which is not a valid value, so Personal Server did not start. Write ${name}=true (or 1) to turn it on, or ${name}=false (or 0) to turn it off.`,
+      );
+  }
+}
+
 /**
  * Apply environment-variable overrides to the raw config object.
  *
@@ -19,9 +41,9 @@ function isConfigObject(value: unknown): value is Record<string, unknown> {
  * Supported env vars (all optional, only read when CLOUD_MODE=true):
  *   SERVER_PORT          — server.port (integer)
  *   SERVER_ORIGIN        — server.origin (URL)
- *   TUNNEL_ENABLED       — tunnel.enabled (boolean: "true"/"false")
+ *   TUNNEL_ENABLED       — tunnel.enabled (boolean: "true"/"false"/"1"/"0")
  *   TUNNEL_BINARY_PATH   — tunnel.binaryPath (a preinstalled frpc to run)
- *   DEV_UI_ENABLED       — devUi.enabled (boolean: "true"/"false")
+ *   DEV_UI_ENABLED       — devUi.enabled (boolean: "true"/"false"/"1"/"0")
  */
 function applyEnvOverrides(obj: unknown): void {
   if (process.env.CLOUD_MODE !== "true" || !isConfigObject(obj)) return;
@@ -50,14 +72,14 @@ function applyEnvOverrides(obj: unknown): void {
     (TUNNEL_ENABLED !== undefined || TUNNEL_BINARY_PATH !== undefined)
   ) {
     if (TUNNEL_ENABLED !== undefined)
-      tunnel.enabled = TUNNEL_ENABLED === "true";
+      tunnel.enabled = parseBooleanEnv("TUNNEL_ENABLED", TUNNEL_ENABLED);
     if (TUNNEL_BINARY_PATH) tunnel.binaryPath = TUNNEL_BINARY_PATH;
     obj.tunnel = tunnel;
   }
 
   const devUi = obj.devUi ?? {};
   if (isConfigObject(devUi) && DEV_UI_ENABLED !== undefined) {
-    devUi.enabled = DEV_UI_ENABLED === "true";
+    devUi.enabled = parseBooleanEnv("DEV_UI_ENABLED", DEV_UI_ENABLED);
     obj.devUi = devUi;
   }
 }
