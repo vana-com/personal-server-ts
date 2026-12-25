@@ -1,6 +1,7 @@
 import type { LocalSyncDeps } from "./deps.js";
 import { dropUnpublishedCursors } from "./cursor.js";
 import type { SqlStatement } from "./driver.js";
+import type { RefusedReason } from "../stream-sync/publish-plan.js";
 import { dropRunRows, withdrawRunRows, withOrigin } from "./merge.js";
 import { oweLogRead, refuseInReceipt } from "./refused-run.js";
 
@@ -44,7 +45,7 @@ export async function unwriteRefusedRun(
     readonly connectionId: string;
     readonly stream: string;
     readonly runId: string;
-    readonly reason: "connector_update_required" | "out_of_order";
+    readonly reason: RefusedReason;
   },
 ): Promise<void> {
   const [run] = await deps.db.query<{
@@ -69,9 +70,14 @@ export async function unwriteRefusedRun(
     params: [input.reason, input.reason, input.runId, input.stream],
   };
   const receipt =
-    input.reason === "connector_update_required"
-      ? await refuseInReceipt(deps.db, input.runId, [input.stream])
-      : [];
+    input.reason === "out_of_order"
+      ? []
+      : await refuseInReceipt(
+          deps.db,
+          input.runId,
+          [input.stream],
+          input.reason,
+        );
   if (run.admitting === 1) {
     await deps.db.batch([
       refuse,

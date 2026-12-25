@@ -1138,7 +1138,7 @@ export function createRunIntakeStore(
         // its upserts staged, not admitted: run end refuses it the same way.
         const { blocked, facts } = admitting
           ? await connectorBlockedStreams(deps, runId, run)
-          : { blocked: new Set<string>(), facts: new Map() };
+          : { blocked: new Map<string, string>(), facts: new Map() };
         // Keep the previous singleton snapshot visible until the run ends.
         const admitted = upserts.filter(
           (u) => !blocked.has(u.stream) && !streams.get(u.stream)!.singleton,
@@ -1179,8 +1179,8 @@ export function createRunIntakeStore(
           ),
         ];
         const marks: SqlStatement[] = blockedStreams.map((stream) => ({
-          sql: "UPDATE run_streams SET reason='connector_update_required', unadmitted=1 WHERE run_id=? AND stream=?",
-          params: [runId, stream],
+          sql: "UPDATE run_streams SET reason=?, unadmitted=1 WHERE run_id=? AND stream=?",
+          params: [blocked.get(stream)!, runId, stream],
         }));
         let outcome: Awaited<ReturnType<typeof db.batch>>;
         try {
@@ -1239,7 +1239,11 @@ export function createRunIntakeStore(
           accepted,
           deletesSkipped: 0,
           tombstoned,
-          ...(marks.length > 0 ? { updateRequired: true } : {}),
+          ...(blockedStreams.some(
+            (stream) => blocked.get(stream) === "connector_update_required",
+          )
+            ? { updateRequired: true }
+            : {}),
         };
       }),
   };

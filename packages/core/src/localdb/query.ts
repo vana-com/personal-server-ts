@@ -89,6 +89,16 @@ export interface RecordQuery {
     connectionId: string,
     stream: string,
   ): AsyncIterable<StoredRecord>;
+  /**
+   * The newest `emittedAt` in the stream, from one statement that reads no
+   * body; `null` for an empty stream. It counts every record, so it is no
+   * answer for a grant that hides some. A host may leave it out, or answer
+   * `undefined`: not known.
+   */
+  newestEmittedAt?(input: {
+    readonly connectionId: string;
+    readonly stream: string;
+  }): Promise<number | null | undefined>;
 }
 
 /**
@@ -365,6 +375,15 @@ export function createRecordQuery(db: SqlReader): AliasRecordQuery {
         })),
         nextCursor: more ? page[page.length - 1]!.seq : null,
       };
+    },
+
+    async newestEmittedAt({ connectionId, stream }) {
+      const [row] = await db.query<{ newest: number | null }>(
+        `SELECT MAX(${SEEN_O}) AS newest FROM records
+         WHERE connection_id = ? AND stream = ?`,
+        [connectionId, stream],
+      );
+      return row?.newest == null ? null : Number(row.newest);
     },
 
     async *streamRecords(connectionId, stream) {
