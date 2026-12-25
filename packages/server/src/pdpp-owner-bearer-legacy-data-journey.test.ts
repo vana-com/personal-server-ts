@@ -289,6 +289,7 @@ describe("PDPP owner bearer bridge for POST /v1/data/:scope", () => {
     const response = await postLegacy("oura.sleep", token);
 
     expect(response.status).toBe(403);
+    expect((await response.clone().text()).toLowerCase()).not.toContain(owner);
     expect(await responseCode(response)).toBe("PDPP_OWNER_BEARER_FOREIGN");
   });
 
