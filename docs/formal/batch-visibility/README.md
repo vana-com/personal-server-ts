@@ -105,6 +105,9 @@ Predicted witness recipes (not executed TLC traces):
 - Known gap: Batch(1,x,upsert), Batch(2,y,upsert), End(2,success),
   Publish(2), with connector version 2 and changed primary key. Old x remains
   under key profile 1; generation remains 1. No purge is invented to fix this.
+  The code no longer takes this path for a published stream: End(2) refuses the
+  stream (`key_changed`), so neither y nor the new key is stored. The model has
+  no such refusal.
 
 Host invocation for each named config:
 `java -cp /path/to/tla2tools.jar tlc2.TLC -config R4-m7.cfg BatchVisibilityR4.tla`
@@ -231,11 +234,13 @@ Paths are relative to packages/core/src unless qualified otherwise.
 - localdb/fence.ts:20-43,94-106: control_deleted, generation_moved_by_delete,
   stream_deleted_after_start. Null admission/undefined connection branches are
   real but excluded by this model's initially bound, existing connection.
-- stream-sync/publish-plan.ts:176-186,205-221: out_of_order and
-  connector_update_required are the two planner refusal reasons. Version floor,
+- stream-sync/publish-plan.ts (`planStreamStep`): out_of_order,
+  connector_update_required and key_changed are the planner refusal reasons;
+  the last is not modelled. Version floor,
   head version and key compatibility are independent of whole-connection purge.
 - packages/stream-sync/src/head.ts:486-502: same key uses base; changed key
-  requires strictly higher version; otherwise connector_update_required.
+  requires strictly higher version; otherwise connector_update_required, or
+  key_changed when only the floor, not the head, is at the run's version.
 - localdb/bootstrap.ts:42-78 writes generation from the control state, not a
   primary-key change. The old-key-row gap is deliberately retained and isolated.
 - localdb/run-intake.ts:76-83,445-454,517-546: stopped/key-type conflict and

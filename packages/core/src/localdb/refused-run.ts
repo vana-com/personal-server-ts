@@ -20,6 +20,7 @@
 
 import type { BeginRequest, EndResponse } from "../stream-sync/intake.js";
 import type { RawEndV1 } from "../stream-sync/raw-end.js";
+import type { RefusedReason } from "../stream-sync/publish-plan.js";
 import {
   dropRunRows,
   HAS_WITHDRAWN_ROWS,
@@ -30,16 +31,18 @@ import type { SqlReader, SqlStatement } from "./driver.js";
 import type { LocalSyncDeps } from "./deps.js";
 
 type Receipt = Omit<EndResponse, "stuck">;
+type ReceiptRefusal = Exclude<RefusedReason, "out_of_order">;
 
 /**
  * `end` said the stream was accepted; it no longer is. The stored answer says
- * what `end` itself says when it meets the newer version: the stream is not
- * covered, and the app needs an update. A host that asks again must not read
- * the old acceptance.
+ * what `end` itself says when it refuses the stream: the stream is not covered,
+ * and, unless a newer connector changed its key, the app needs an update. A
+ * host that asks again must not read the old acceptance.
  */
 function withoutStreams(
   receipt: Receipt,
   refused: ReadonlySet<string>,
+  reason: ReceiptRefusal,
 ): Receipt {
   const rest = (names: readonly string[]) =>
     names.filter((name) => !refused.has(name));
@@ -59,7 +62,8 @@ function withoutStreams(
     ...(receipt.keptStreams && { keptStreams: kept }),
     coveredStreams: covered,
     provenFullStreams: rest(receipt.provenFullStreams),
-    updateRequired: true,
+    updateRequired:
+      receipt.updateRequired || reason === "connector_update_required",
     outcome: nothing ? "failed" : "partial",
     result: nothing ? "no_checkpoint" : receipt.result,
     unconfirmed: nothing,
@@ -71,6 +75,7 @@ export async function refuseInReceipt(
   db: SqlReader,
   runId: string,
   streams: readonly string[],
+  reason: ReceiptRefusal,
 ): Promise<SqlStatement[]> {
   const [row] = await db.query<{ end_response: string | null }>(
     "SELECT end_response FROM runs WHERE run_id = ?",
@@ -80,6 +85,7 @@ export async function refuseInReceipt(
   const receipt = withoutStreams(
     JSON.parse(row.end_response) as Receipt,
     new Set(streams),
+    reason,
   );
   return [
     {
@@ -280,7 +286,14 @@ export async function oweReadForOldRefusals(
   ) {
     const receipts: SqlStatement[] = [];
     for (const [runId, streams] of byRun)
-      receipts.push(...(await refuseInReceipt(deps.db, runId, streams)));
+      receipts.push(
+        ...(await refuseInReceipt(
+          deps.db,
+          runId,
+          streams,
+          "connector_update_required",
+        )),
+      );
     await deps.db.batch(
       withOrigin("purge", [...forget, oweLogRead(connectionId), ...receipts]),
     );

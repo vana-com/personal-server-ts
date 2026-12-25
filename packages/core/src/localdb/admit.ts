@@ -1,8 +1,18 @@
-import { planStreamStep } from "../stream-sync/publish-plan.js";
+import {
+  planStreamStep,
+  type RefusedReason,
+} from "../stream-sync/publish-plan.js";
 import type { LocalSyncDeps } from "./deps.js";
 import type { SqlStatement } from "./driver.js";
 import { OWNER_DELETE_RUN } from "./publication-work.js";
-import { planInputs, type StreamPlanRow } from "./plan-inputs.js";
+import {
+  planInputs,
+  standing,
+  STANDING_COLUMNS,
+  STANDING_JOIN,
+  type StandingRow,
+  type StreamPlanRow,
+} from "./plan-inputs.js";
 import {
   mergeIncoming,
   rankAfter,
@@ -407,11 +417,11 @@ export async function heldRunStamp(
 }
 
 /**
- * The streams of a run whose connector run end would refuse with
- * `connector_update_required` today: below the version floor or the head's
- * version, or a primary key the head does not accept from this version.
- * It asks `planStreamStep` with the facts run end gives it and no commit
- * order, so `out_of_order` never refuses an upsert here.
+ * The streams of a run whose connector run end would refuse today, with the
+ * reason: `connector_update_required` (below the version floor or the head's
+ * version, or a primary key the head does not accept from this version) or
+ * `key_changed`. It asks `planStreamStep` with the facts run end gives it and
+ * no commit order, so `out_of_order` never refuses an upsert here.
  */
 export async function connectorBlockedStreams(
   deps: LocalSyncDeps,
@@ -423,28 +433,34 @@ export async function connectorBlockedStreams(
     readonly artifact_version: string;
   },
 ): Promise<{
-  readonly blocked: Set<string>;
+  readonly blocked: Map<string, RefusedReason>;
   readonly facts: Map<string, StreamFacts>;
 }> {
   const [connection] = await deps.db.query<{ connector: string }>(
     "SELECT connector FROM connections WHERE connection_id = ?",
     [run.connection_id],
   );
-  if (!connection) return { blocked: new Set(), facts: new Map() };
+  if (!connection) return { blocked: new Map(), facts: new Map() };
   const rows = await deps.db.query<
-    StreamPlanRow & { stream: string; owner_delete: number }
+    StreamPlanRow &
+      StandingRow & {
+        stream: string;
+        local_primary_key: string;
+        owner_delete: number;
+      }
   >(
     `SELECT rs.stream, rs.primary_key, rs.profile_key, rs.profile_version,
             s.primary_key AS local_primary_key, s.profile_key AS local_profile_key,
             s.profile_version AS local_profile_version, s.complete,
             s.head_version, s.head_generation, s.floor_version, s.floor_o,
-            ${OWNER_DELETE_RUN} AS owner_delete
+            ${STANDING_COLUMNS}, ${OWNER_DELETE_RUN} AS owner_delete
        FROM run_streams rs JOIN runs r ON r.run_id = rs.run_id JOIN stream_state s
          ON s.connection_id = ? AND s.stream = rs.stream
+       ${STANDING_JOIN}
       WHERE rs.run_id = ?`,
     [run.connection_id, runId],
   );
-  const blocked = new Set<string>();
+  const blocked = new Map<string, RefusedReason>();
   const facts = new Map<string, StreamFacts>();
   for (const row of rows) {
     facts.set(row.stream, {
@@ -454,15 +470,16 @@ export async function connectorBlockedStreams(
       floor_o: row.floor_o,
       local_primary_key: row.local_primary_key,
     });
+    const stands = standing(row);
     const { primaryKey, profile, head } = planInputs(
-      row,
+      stands,
       run,
       connection.connector,
     );
     const decision = planStreamStep(
       {
         head,
-        floor: { version: row.floor_version, committed: null },
+        floor: { version: stands.floor_version, committed: null },
       },
       {
         runId,
@@ -477,11 +494,7 @@ export async function connectorBlockedStreams(
         ownerDelete: row.owner_delete === 1,
       },
     );
-    if (
-      decision.kind === "refused" &&
-      decision.reason === "connector_update_required"
-    )
-      blocked.add(row.stream);
+    if (decision.kind === "refused") blocked.set(row.stream, decision.reason);
   }
   return { blocked, facts };
 }

@@ -366,7 +366,7 @@ describe("an import that a newer connector version refuses", () => {
 
   it("does not leave a run reading as saved that its own changed key refused", async () => {
     // No other device and no older version: the planner refuses at publish a
-    // primary key that changed, though `end` accepted it.
+    // primary key that changed, though an earlier build's `end` accepted it.
     const w = await world({ streams: STREAMS.length });
     const device = await w.device("only");
     await (
@@ -376,12 +376,16 @@ describe("an import that a newer connector version refuses", () => {
     const same = keyedBy(device, ["id", "v"]);
     const keyed = same.sync;
     const end = await collect(same, "keyed", NEW, { k: "b" }, { whole: true });
-    expect(await end()).toMatchObject({ updateRequired: false });
+    expect(await endedByEarlierBuild(device, ["id", "v"], end)).toMatchObject({
+      updateRequired: false,
+      coveredStreams: STREAMS,
+    });
     await keyed.cycle();
     expect(await shown(device)).toEqual(both("k=a"));
     expect(await keyed.intake.end("keyed", {} as never)).toMatchObject({
       result: "no_checkpoint",
-      updateRequired: true,
+      // The newest connector is installed already.
+      updateRequired: false,
       coveredStreams: [],
     });
   });
@@ -396,9 +400,11 @@ describe("an import that a newer connector version refuses", () => {
     const keyed = keyedBy(device, ["id", "v"]);
     const before = device.gets.length;
     for (const runId of ["one", "two", "three"]) {
-      await (
-        await collect(keyed, runId, NEW, { k: "b" }, { whole: true })
-      )();
+      await endedByEarlierBuild(
+        device,
+        ["id", "v"],
+        await collect(keyed, runId, NEW, { k: "b" }, { whole: true }),
+      );
       await keyed.sync.cycle();
       expect(await shown(device)).toEqual(both("k=a"));
     }
@@ -444,14 +450,16 @@ describe("an import that a newer connector version refuses", () => {
           data: { id: "z", v: "k" },
         })),
       });
-      await keyed.sync.intake.end(
-        "keyed",
-        endRequest({
-          lastBatch: 0,
-          streams: STREAMS,
-          [how === "deleted" ? "deleted" : "live"]: STREAMS,
-          provenFullStreams: STREAMS,
-        }),
+      await endedByEarlierBuild(device, ["v"], () =>
+        keyed.sync.intake.end(
+          "keyed",
+          endRequest({
+            lastBatch: 0,
+            streams: STREAMS,
+            [how === "deleted" ? "deleted" : "live"]: STREAMS,
+            provenFullStreams: STREAMS,
+          }),
+        ),
       );
       expect(await shown(device)).toEqual(both(how === "deleted" ? "" : "z=k"));
       await keyed.sync.cycle();
@@ -603,6 +611,40 @@ const keyedBy = (device: Device, primaryKey: readonly string[]) =>
     }),
   }) as Device;
 
+/**
+ * Ends a run with a changed key as a build before `key_changed` did: it was
+ * accepted, its key became the stream's own, and only publish refused it.
+ */
+async function endedByEarlierBuild<T>(
+  device: Device,
+  primaryKey: readonly string[],
+  end: () => Promise<T>,
+): Promise<T> {
+  const published = await device.db.query<{
+    stream: string;
+    version: number;
+    primary_key: string;
+  }>("SELECT stream, version, primary_key FROM stream_versions");
+  const key = JSON.stringify(primaryKey);
+  await device.db.batch([
+    { sql: "UPDATE stream_versions SET primary_key = ?", params: [key] },
+    { sql: "UPDATE stream_state SET primary_key = ?", params: [key] },
+  ]);
+  const answer = await end();
+  await device.db.batch(
+    published.map((row) => ({
+      sql: "UPDATE stream_versions SET primary_key = ? WHERE stream = ? AND version = ?",
+      params: [row.primary_key, row.stream, row.version],
+    })),
+  );
+  expect(
+    await device.db.query(
+      "SELECT DISTINCT rs.decision, s.primary_key FROM run_streams rs JOIN stream_state s ON s.stream = rs.stream WHERE rs.publication_state = 'pending'",
+    ),
+  ).toEqual([{ decision: "publish", primary_key: key }]);
+  return answer;
+}
+
 describe("a record the person deletes under an older connector version", () => {
   const rows = { k: "a", secret: "a" };
   async function twoDevices(
@@ -715,9 +757,11 @@ describe("a record the person deletes under an older connector version", () => {
   it("is accepted after the log refused another key for the stream", async () => {
     const { behind, everywhere } = await twoDevices();
     const keyed = keyedBy(behind, ["id", "v"]);
-    await (
-      await collect(keyed, "keyed", NEW, { k: "b" }, { whole: true })
-    )();
+    await endedByEarlierBuild(
+      behind,
+      ["id", "v"],
+      await collect(keyed, "keyed", NEW, { k: "b" }, { whole: true }),
+    );
     await keyed.sync.cycle();
     expect(await shown(behind)).toEqual(both("k=a secret=a"));
     expect(await deleteAsPerson(behind, "secret", keyed.sync)).toEqual(
@@ -729,9 +773,11 @@ describe("a record the person deletes under an older connector version", () => {
   it("is asked for again while an import with another key is still being saved", async () => {
     const { behind, everywhere } = await twoDevices();
     const keyed = keyedBy(behind, ["v"]);
-    await (
-      await collect(keyed, "keyed", NEW, { k: "b" }, { whole: true })
-    )();
+    await endedByEarlierBuild(
+      behind,
+      ["v"],
+      await collect(keyed, "keyed", NEW, { k: "b" }, { whole: true }),
+    );
     behind.deps.stampClock.refresh(++observed);
     const remove = keyed.sync.ownerRecordDelete(
       person,
