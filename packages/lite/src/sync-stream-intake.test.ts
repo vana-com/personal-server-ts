@@ -355,7 +355,12 @@ describe("verified empty full inventories", () => {
 
     const end = await intake.end("stale-empty", emptyEnd);
     await lite.syncManager.trigger();
-    expect(await readRecords(lite)).toEqual([{ id: "peer-item", value: 2000 }]);
+    // The stale empty read drops nothing, and Node never listed Lite's record
+    // itself, so its read does not drop that one either.
+    expect(await readRecords(lite)).toEqual([
+      { id: "old-item", value: 1000 },
+      { id: "peer-item", value: 2000 },
+    ]);
     expect(end).toMatchObject({
       result: "queued",
       provenFullStreams: ["items"],
