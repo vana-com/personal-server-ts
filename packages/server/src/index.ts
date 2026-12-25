@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { loadConfig } from "./config/index.js";
+import { InvalidSettingError, loadConfig } from "./config/index.js";
 import { createServer } from "./bootstrap.js";
 import { verifyTunnelUrl } from "./tunnel/index.js";
 import { mcpOptionsFromEnv } from "./mcp/env-options.js";
@@ -114,6 +114,7 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error("Failed to start server:", err);
+  if (err instanceof InvalidSettingError) console.error(err.message);
+  else console.error("Failed to start server:", err);
   process.exit(1);
 });
