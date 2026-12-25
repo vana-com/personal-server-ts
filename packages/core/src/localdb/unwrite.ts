@@ -1,7 +1,7 @@
 import type { LocalSyncDeps } from "./deps.js";
 import { dropUnpublishedCursors } from "./cursor.js";
 import type { SqlStatement } from "./driver.js";
-import { withdrawRunRows, withOrigin } from "./merge.js";
+import { dropRunRows, withdrawRunRows, withOrigin } from "./merge.js";
 import { oweLogRead, refuseInReceipt } from "./refused-run.js";
 
 /**
@@ -14,6 +14,13 @@ import { oweLogRead, refuseInReceipt } from "./refused-run.js";
  * had is lost. A withdrawn row stays readable until then, so the stream never
  * reads as empty because the storage did not answer in between.
  * DELETES USER DATA. Spec: C.2 step 3 (must-fix 2).
+ *
+ * The read is owed only if it can give something back: the run replaced a row
+ * that was here before it (the row keeps that one's `first_o`), deleted a key,
+ * or the log moved on for the stream since the run began, and the apply can
+ * have skipped a row under the run's. Otherwise all it wrote were new keys, and
+ * its rows just go. A connector that keeps importing with a changed key is
+ * refused each time, and would read the whole log each time for nothing.
  *
  * A run that was admitting (`runs.admitting`, fixed at begin) admitted its rows
  * into `records` as they arrived, so they are not only its own: a newer run
@@ -78,19 +85,35 @@ export async function unwriteRefusedRun(
     );
     return;
   }
-  const take = withdrawRunRows(
+  const [{ displaced }] = (await deps.db.query<{ displaced: number }>(
+    `SELECT EXISTS (SELECT 1 FROM records WHERE connection_id = ? AND stream = ?
+         AND stamp_o = ? AND stamp_r = ? AND first_o IS NOT ?)
+       OR EXISTS (SELECT 1 FROM record_changes WHERE connection_id = ? AND stream = ?
+         AND stamp_o = ? AND stamp_r = ? AND explicit_delete = 1)
+       OR EXISTS (SELECT 1 FROM run_streams rs JOIN stream_state s
+          ON s.connection_id = ? AND s.stream = rs.stream
+         WHERE rs.run_id = ? AND rs.stream = ? AND s.head_version <> COALESCE(rs.basis_version, 0))
+       AS displaced`,
+    [
+      ...[input.connectionId, input.stream, run.o, input.runId, run.o],
+      ...[input.connectionId, input.stream, run.o, input.runId],
+      ...[input.connectionId, input.runId, input.stream],
+    ],
+  )) as [{ displaced: number }];
+  const owes = displaced === 1;
+  const take = (owes ? withdrawRunRows : dropRunRows)(
     input.connectionId,
     input.stream,
     run.o,
     input.runId,
   );
-  const { changes } = await deps.db.batch(
+  await deps.db.batch(
     withOrigin("purge", [
       ...take,
       refuse,
       dropUnpublishedCursors(input.connectionId),
       ...receipt,
-      oweLogRead(input.connectionId),
+      ...(owes ? [oweLogRead(input.connectionId)] : []),
     ]),
   );
   deps.logger.info(
@@ -99,8 +122,7 @@ export async function unwriteRefusedRun(
       stream: input.stream,
       runId: input.runId,
       reason: input.reason,
-      // The origin statement, then `take`, whose last one takes the rows.
-      rowsWithdrawn: changes[take.length],
+      logRead: owes,
     },
     "unwrite refused run",
   );

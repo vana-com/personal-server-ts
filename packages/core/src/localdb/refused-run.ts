@@ -18,7 +18,8 @@
 // what to send. Nothing else waits for it: a device that owes the read applies
 // and collects as any other.
 
-import type { EndResponse } from "../stream-sync/intake.js";
+import type { BeginRequest, EndResponse } from "../stream-sync/intake.js";
+import type { RawEndV1 } from "../stream-sync/raw-end.js";
 import {
   dropRunRows,
   HAS_WITHDRAWN_ROWS,
@@ -154,6 +155,81 @@ export async function settleLogRead(
   );
 }
 
+type RefusedRow = {
+  readonly run_id: string;
+  readonly o: number;
+  readonly stream: string;
+  readonly end_response: string;
+  readonly begin_request: string | null;
+  readonly raw_end: string | null;
+};
+
+/** The runs a newer version refused at publish that a build before this one left. */
+async function oldRefusals(
+  db: SqlReader,
+  connectionId: string,
+): Promise<RefusedRow[]> {
+  const rows = await db.query<RefusedRow>(
+    `SELECT r.run_id, r.o, rs.stream, r.end_response, r.begin_request, r.raw_end
+       FROM runs r JOIN run_streams rs ON rs.run_id = r.run_id
+      WHERE r.connection_id = ? AND r.state = 'ended' AND r.admitting = 0
+        AND rs.decision = 'refused' AND rs.reason = 'connector_update_required'
+        AND r.end_response IS NOT NULL`,
+    [connectionId],
+  );
+  return rows.filter((row) => {
+    const receipt = JSON.parse(row.end_response) as Receipt;
+    // `end` says `updateRequired` when it refuses any stream itself, and stores
+    // no row of that stream. With it set, only a V1 answer still tells the
+    // streams apart: it lists the ones `end` accepted.
+    return (
+      !receipt.updateRequired ||
+      (receipt.streamStatus !== undefined &&
+        (receipt.coveredStreams.includes(row.stream) ||
+          receipt.keptStreams?.includes(row.stream) === true))
+    );
+  });
+}
+
+/**
+ * Whether the run has the shape `owner-delete.ts` always gave a record delete:
+ * one stream, resumed, one record, no cursor, no lease. Older builds did not
+ * mark the run. An import can look the same, so this only ever keeps rows
+ * hidden; it never sends a delete.
+ */
+function looksLikeOwnerDelete(row: RefusedRow): boolean {
+  if (!row.begin_request || !row.raw_end) return false;
+  const begin = JSON.parse(row.begin_request) as Partial<BeginRequest>;
+  const end = JSON.parse(row.raw_end) as Partial<RawEndV1>;
+  return (
+    begin.owner?.leaseId === null &&
+    begin.selectedStreams?.length === 1 &&
+    begin.streams?.length === 1 &&
+    begin.streams[0]!.name === row.stream &&
+    begin.streams[0]!.resumed === true &&
+    end.done?.recordsEmitted === 1 &&
+    Object.keys(end.checkpoints ?? {}).length === 0
+  );
+}
+
+/**
+ * Streams where an older build refused a record delete of the person after the
+ * app had said "deleted". The build kept no trace of which record it was, so
+ * the log's row can neither be deleted there now nor told from a row that a
+ * refused import removed. It must not come back here: the read of the log adds
+ * nothing to such a stream but the rows withdrawn at this moment.
+ */
+export async function streamsWithHiddenDeletes(
+  db: SqlReader,
+  connectionId: string,
+): Promise<ReadonlySet<string>> {
+  return new Set(
+    (await oldRefusals(db, connectionId))
+      .filter(looksLikeOwnerDelete)
+      .map(({ stream }) => stream),
+  );
+}
+
 const checked = new WeakMap<object, Set<string>>();
 
 /**
@@ -162,7 +238,9 @@ const checked = new WeakMap<object, Set<string>>();
  * run is recognised by its two records that disagree: the stream's decision is
  * `refused`, and the stored answer of `end` does not say so. The
  * device then owes the read, once: the answer is corrected with it. What such
- * a run left pending is forgotten first (`dropRunRows`).
+ * a run left pending is forgotten first (`dropRunRows`). A run that looks like
+ * a record delete of the person is left as it is, and its stream keeps what it
+ * hides (`streamsWithHiddenDeletes`).
  *
  * An older build can also run over a debt of this one, and clears the mark
  * without the read. The rows it left withdrawn say so.
@@ -177,38 +255,16 @@ export async function oweReadForOldRefusals(
   let done = checked.get(deps.db);
   if (!done) checked.set(deps.db, (done = new Set()));
   if (done.has(connectionId)) return;
-  const rows = await deps.db.query<{
-    run_id: string;
-    o: number;
-    stream: string;
-    end_response: string;
-  }>(
-    `SELECT r.run_id, r.o, rs.stream, r.end_response
-       FROM runs r JOIN run_streams rs ON rs.run_id = r.run_id
-      WHERE r.connection_id = ? AND r.state = 'ended' AND r.admitting = 0
-        AND rs.decision = 'refused' AND r.end_response IS NOT NULL`,
-    [connectionId],
-  );
-  if (rows.length === 0) {
-    done.add(connectionId);
-    return;
-  }
+  const refused = await oldRefusals(deps.db, connectionId);
+  const rows = refused.filter((row) => !looksLikeOwnerDelete(row));
+  if (rows.length < refused.length)
+    deps.logger.warn(
+      { connectionId, deletes: refused.length - rows.length },
+      "stream sync: an older version did not send a record delete; the record stays hidden here and is still in the cloud",
+    );
   const byRun = new Map<string, string[]>();
   const forget: SqlStatement[] = [];
   for (const row of rows) {
-    const receipt = JSON.parse(row.end_response) as Receipt;
-    // `end` says `updateRequired` when it refuses any stream itself, and stores
-    // no row of that stream. With it set, only a V1 answer still tells the
-    // streams apart: it lists the ones `end` accepted.
-    if (
-      receipt.updateRequired &&
-      !(
-        receipt.streamStatus &&
-        (receipt.coveredStreams.includes(row.stream) ||
-          receipt.keptStreams?.includes(row.stream))
-      )
-    )
-      continue;
     forget.push(...dropRunRows(connectionId, row.stream, row.o, row.run_id));
     const streams = byRun.get(row.run_id);
     if (streams) streams.push(row.stream);

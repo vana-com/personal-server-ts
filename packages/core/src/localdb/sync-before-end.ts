@@ -6,6 +6,7 @@ import { compareConnectorVersions } from "../stream-sync/publish-plan.js";
 import type { LocalSyncDeps } from "./deps.js";
 import { applyConnection } from "./device-apply.js";
 import { fetchWireSegment } from "./log-apply.js";
+import { OWNER_DELETE_RUN } from "./publication-work.js";
 import { readLogState } from "./log-state.js";
 
 /** How long a run's end waits to learn whether the log refuses the run. */
@@ -22,6 +23,8 @@ const LOOK_MS = 3_000;
  * It only looks for that one fact. Anything else another device wrote is met
  * at publish, as before: applying it here would move the basis the run's
  * replace was read from.
+ *
+ * A record delete of the person is refused by no version, so it does not look.
  *
  * Best effort. A registry or storage that does not answer in time leaves the
  * end as it was: the run is stored as it is offline, and the publish decides
@@ -43,7 +46,8 @@ export async function syncBeforeEnd(
     }>(
       `SELECT c.connection_id AS id, c.connector, c.ns, c.generation FROM runs r
          JOIN connections c ON c.connection_id = r.connection_id
-        WHERE r.run_id = ? AND r.state = 'collecting' AND r.admitting = 0`,
+        WHERE r.run_id = ? AND r.state = 'collecting' AND r.admitting = 0
+          AND NOT ${OWNER_DELETE_RUN}`,
       [runId],
     );
     if (!connection) return;

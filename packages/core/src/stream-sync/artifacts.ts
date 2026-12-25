@@ -14,6 +14,7 @@
 
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex } from "@noble/hashes/utils";
+import { compareSemver } from "./semver.js";
 import type { KeyFieldType } from "@opendatalabs/personal-server-ts-stream-sync";
 import type {
   CoverageStrategy,
@@ -222,9 +223,9 @@ export function manifestArtifactResolver(
 /**
  * The digest of a verified manifest for `connector`, for a run the host
  * writes itself (the owner record delete, localdb/owner-delete.ts): the one
- * whose version is `version` when given and held, else the only one held.
- * Several versions and no match: undefined, so the host does not guess
- * which declarations the connection's rows were written under.
+ * whose version is `version` when given and held, else the newest one held.
+ * The run takes the stream's key and version from the database, so the host
+ * does not have to guess which declarations the rows were written under.
  */
 export function manifestDigestFinder(
   documents: Iterable<string>,
@@ -244,8 +245,13 @@ export function manifestDigestFinder(
     const held = table.get(connector) ?? [];
     const match = held.find((entry) => entry.version === version);
     if (match) return match.digest;
-    const versions = new Set(held.map((entry) => entry.version));
-    return versions.size === 1 ? held[0]!.digest : undefined;
+    return held.reduce<(typeof held)[number] | undefined>(
+      (newest, entry) =>
+        newest && compareSemver(entry.version, newest.version) !== 1
+          ? newest
+          : entry,
+      undefined,
+    )?.digest;
   };
 }
 

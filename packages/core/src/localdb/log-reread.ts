@@ -21,12 +21,14 @@ import {
   type OperationBatch,
   type PassItem,
 } from "./log-batch.js";
+import { WITHDRAWN_KEYS } from "./merge.js";
 import { readLogState } from "./log-state.js";
 import {
   MAX_READS,
   readDebt,
   settleLogRead,
   recordFailedRead,
+  streamsWithHiddenDeletes,
 } from "./refused-run.js";
 
 type Connection = {
@@ -82,6 +84,18 @@ export async function rereadAppliedLog(
     keyCheck: await deriveKeyCheck((m) => deps.keys.namespaceHmac(m)),
   };
   const local = await readLogState(deps, connectionId);
+
+  const hidden = await streamsWithHiddenDeletes(deps.db, connectionId);
+  const withdrawn = new Set(
+    hidden.size === 0
+      ? []
+      : (
+          await deps.db.query<{ stream: string; pk_hash: string }>(
+            WITHDRAWN_KEYS,
+            [connectionId],
+          )
+        ).map((row) => `${row.stream}|${row.pk_hash}`),
+  );
 
   let read = 0;
   let unanswered = 0;
@@ -145,7 +159,12 @@ export async function rereadAppliedLog(
         const { generation, streams, operations } = await item.load();
         const prepared =
           generation === connection.generation
-            ? await prepareOperations(streams, operations)
+            ? (await prepareOperations(streams, operations)).filter(
+                (one) =>
+                  one.kind !== "upsert" ||
+                  !hidden.has(one.stream) ||
+                  withdrawn.has(`${one.stream}|${one.pkHash}`),
+              )
             : [];
         read += 1;
         return {

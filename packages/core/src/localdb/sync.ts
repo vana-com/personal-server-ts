@@ -26,6 +26,8 @@ import {
 } from "./connection-link.js";
 import {
   RunIntakeError,
+  type BeginRequest,
+  type BeginResponse,
   type ResolveArtifact,
   type RunIntake,
 } from "../stream-sync/intake.js";
@@ -311,59 +313,62 @@ export function createLocalSync(
     if (!binding) throw new RunIntakeError("gone");
     await checkBinding(binding);
   };
+  const beginRun = async (
+    runId: string,
+    req: BeginRequest,
+    kind?: { readonly ownerDelete: true },
+  ): Promise<BeginResponse> => {
+    if (
+      !req ||
+      !req.owner ||
+      typeof req.owner.address !== "string" ||
+      !/^0x[0-9a-fA-F]{40}$/.test(req.owner.address)
+    ) {
+      throw new RunIntakeError("invalid_request");
+    }
+    if (req.owner.address.toLowerCase() !== deps.ownerAddress.toLowerCase()) {
+      throw new RunIntakeError("owner_mismatch");
+    }
+    if (isReservedSystemConnector(req.connector))
+      throw new RunIntakeError("invalid_request", "reserved system connector");
+    await sweepOnce();
+    const receipt = await readBeginReceipt(deps.db, runId, req);
+    if (receipt) return receipt;
+    const binding = {
+      connector: req.connector,
+      leaseId: req.owner.leaseId,
+    };
+    await checkBinding(binding);
+    const declarations = await options.resolveArtifact(req.artifactDigest);
+    if (!declarations) throw new RunIntakeError("unknown_artifact");
+    // Artifact resolution can yield while the owner changes the write lease.
+    await checkBinding(binding);
+    // An unfinished delete fences every run. Try to finish it first; if it
+    // cannot finish, say so, so the host can show why the connection waits.
+    const unfinished = await deps.db.query(
+      "SELECT 1 FROM delete_intents WHERE connector=?",
+      [req.connector],
+    );
+    if (req.connect === true || unfinished.length > 0) {
+      const stuck = await deletes().resumeDelete(req.connector);
+      kickRetryLoop();
+      await checkBinding(binding);
+      if (stuck)
+        throw new RunIntakeError(
+          "delete_pending",
+          "delete_pending",
+          undefined,
+          stuck.why,
+        );
+    }
+    const response = await intake().begin(runId, req, declarations, kind);
+    if (response.status === "collecting") bindings.set(runId, binding);
+    return response;
+  };
   const runIntake: RunIntake = {
     ...(admission && { prioritizeSave: admission.foreground }),
-    async begin(runId, req) {
-      if (
-        !req ||
-        !req.owner ||
-        typeof req.owner.address !== "string" ||
-        !/^0x[0-9a-fA-F]{40}$/.test(req.owner.address)
-      ) {
-        throw new RunIntakeError("invalid_request");
-      }
-      if (req.owner.address.toLowerCase() !== deps.ownerAddress.toLowerCase()) {
-        throw new RunIntakeError("owner_mismatch");
-      }
-      if (isReservedSystemConnector(req.connector))
-        throw new RunIntakeError(
-          "invalid_request",
-          "reserved system connector",
-        );
-      await sweepOnce();
-      const receipt = await readBeginReceipt(deps.db, runId, req);
-      if (receipt) return receipt;
-      const binding = {
-        connector: req.connector,
-        leaseId: req.owner.leaseId,
-      };
-      await checkBinding(binding);
-      const declarations = await options.resolveArtifact(req.artifactDigest);
-      if (!declarations) throw new RunIntakeError("unknown_artifact");
-      // Artifact resolution can yield while the owner changes the write lease.
-      await checkBinding(binding);
-      // An unfinished delete fences every run. Try to finish it first; if it
-      // cannot finish, say so, so the host can show why the connection waits.
-      const unfinished = await deps.db.query(
-        "SELECT 1 FROM delete_intents WHERE connector=?",
-        [req.connector],
-      );
-      if (req.connect === true || unfinished.length > 0) {
-        const stuck = await deletes().resumeDelete(req.connector);
-        kickRetryLoop();
-        await checkBinding(binding);
-        if (stuck)
-          throw new RunIntakeError(
-            "delete_pending",
-            "delete_pending",
-            undefined,
-            stuck.why,
-          );
-      }
-      const response = await intake().begin(runId, req, declarations);
-      if (response.status === "collecting") bindings.set(runId, binding);
-      return response;
-    },
+    // A host's own arguments end here: only `ownerRecordDelete` has options.
+    begin: (runId, req) => beginRun(runId, req),
     async batch(runId, req) {
       await checkRun(runId);
       return intake().batch(runId, req);
@@ -816,7 +821,10 @@ export function createLocalSync(
       createOwnerRecordDelete(
         {
           db: readerOf(deps.db),
-          intake: runIntake,
+          intake: {
+            ...runIntake,
+            begin: (runId, req) => beginRun(runId, req, { ownerDelete: true }),
+          },
           ownerAddress: deps.ownerAddress,
           newRunId: deps.newOp,
           now: deps.now,

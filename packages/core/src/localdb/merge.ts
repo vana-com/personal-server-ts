@@ -434,7 +434,8 @@ function forgetRun(
       params: run,
     },
     {
-      sql: `UPDATE record_changes SET explicit_delete = 0
+      // Without its typed key too, which would read as a seeded omission.
+      sql: `UPDATE record_changes SET explicit_delete = 0, pk_values = NULL
  WHERE connection_id = ? AND stream = ? AND stamp_o = ? AND stamp_r = ? AND explicit_delete = 1`,
       params: run,
     },
@@ -479,6 +480,15 @@ export function withdrawRunRows(
  WHERE connection_id = ? AND stream = ? AND stamp_o = ? AND stamp_r = ?`,
       params: [WITHDRAWN_O, connectionId, stream, o, runId],
     },
+    {
+      // Another run's delete of the key still waits to be sent: without the
+      // refused run the row is gone, and the log's is not let in either.
+      sql: `DELETE FROM records WHERE connection_id = ? AND stream = ? AND stamp_o = ?
+   AND EXISTS (SELECT 1 FROM record_changes ch WHERE ch.connection_id = records.connection_id
+     AND ch.stream = records.stream AND ch.pk_hash = records.pk_hash AND ch.explicit_delete = 1
+     AND ch.seq > (SELECT publish_watermark FROM stream_state WHERE connection_id = ? AND stream = ?))`,
+      params: [connectionId, stream, WITHDRAWN_O, connectionId, stream],
+    },
   ];
 }
 
@@ -501,6 +511,10 @@ export function settleWithdrawnRows(
         params: [UNSETTLED_O, connectionId, WITHDRAWN_O],
       };
 }
+
+/** The keys of the rows still withdrawn, by stream. */
+export const WITHDRAWN_KEYS = `SELECT stream, pk_hash FROM records
+  WHERE connection_id = ? AND stamp_o = ${WITHDRAWN_O}`;
 
 export const HAS_WITHDRAWN_ROWS = `EXISTS (SELECT 1 FROM records
   WHERE connection_id = ? AND stamp_o = ${WITHDRAWN_O})`;

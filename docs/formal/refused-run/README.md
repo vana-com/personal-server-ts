@@ -21,14 +21,20 @@ skipped segment again. `Before.cfg` is that design.
 2. A row that a later run saw again before the refusal takes that run's stamp
    as a local change instead. The refused run's deletes that were not sent stop
    keeping the log's rows away (`forgetRun`, merge.ts).
-3. The same batch writes a debt: what this device applied of the log must be
-   read again (`oweLogRead`, refused-run.ts), and corrects the stored answer
-   of `end`.
+3. If the run can stand where the log has a row (it replaced or deleted one, or
+   an apply came after it), the same batch writes a debt: what this device applied of the log must be
+   read again (`oweLogRead`, refused-run.ts). Without one its rows just go. The
+   stored answer of `end` is corrected either way (`unwrite.ts`).
 4. The publisher reads it before it plans (`rereadAppliedLog`, log-reread.ts).
    Applies and imports do not wait for it, and it moves no position.
 5. When that read completes, rows still withdrawn go (`settleWithdrawnRows`).
 6. A run an older build refused is recognised by its stored answer, and the
    same debt is written once (`oweReadForOldRefusals`).
+7. No connector version refuses a record delete of the person. It is sent with
+   the key and version the log has (`publish-plan.ts`).
+8. An older build refused such deletes, and kept no trace of the key. The read
+   of the log adds nothing to such a stream but the rows withdrawn at that
+   moment (`streamsWithHiddenDeletes`). `HoldsTheLog` is not claimed there.
 
 ## Properties
 
@@ -39,27 +45,35 @@ skipped segment again. `Before.cfg` is that design.
   device an older build had already left without the row, and for a key the
   import itself deleted, until that import is refused and settled.
 - `NotReportedSaved`: a refused run's stored answer does not say it is saved.
+- `PersonsDeleteHolds`: a key the person deleted shows again only when a later
+  observation lists it. Two cases are excluded: the refused import itself listed
+  it after the delete, and, for a delete an older build refused, a segment that
+  lists the key arrived since.
+- `PersonsDeleteLeaves`: the delete waits or is sent; it is never forgotten.
 
 ## Results
 
 TLC 2 on the author's machine, 2026-12-24, two keys, three segments, one
-refused run and one later run. The searches of the passing configs are
+refused run, one later run and one delete of the person. The searches of the passing configs are
 complete.
 
-| Config                   | Result                  | Distinct states | Depth |
-| ------------------------ | ----------------------- | --------------: | ----: |
-| Good.cfg                 | PASS                    |         223,293 |    16 |
-| Upgraded.cfg             | PASS                    |         457,177 |    17 |
-| Before.cfg               | FAIL `HoldsTheLog`      |                 |       |
-| MutNoReread.cfg          | FAIL `HoldsTheLog`      |                 |       |
-| MutDropFirst.cfg         | FAIL `NeverEmpty`       |                 |       |
-| MutDebtInMemory.cfg      | FAIL `HoldsTheLog`      |                 |       |
-| MutSettleEarly.cfg       | FAIL `HoldsTheLog`      |                 |       |
-| MutDeletesStay.cfg       | FAIL `HoldsTheLog`      |                 |       |
-| MutSightingLost.cfg      | FAIL `HoldsTheLog`      |                 |       |
-| MutWithdrawnSeenOnly.cfg | FAIL `HoldsTheLog`      |                 |       |
-| MutOldNotRecognised.cfg  | FAIL `HoldsTheLog`      |                 |       |
-| MutAnswerKept.cfg        | FAIL `NotReportedSaved` |                 |       |
+| Config                      | Result                    | Distinct states | Depth |
+| --------------------------- | ------------------------- | --------------: | ----: |
+| Good.cfg                    | PASS                      |       2,521,284 |    19 |
+| Upgraded.cfg                | PASS                      |       7,036,252 |    20 |
+| Before.cfg                  | FAIL `HoldsTheLog`        |                 |       |
+| MutNoReread.cfg             | FAIL `HoldsTheLog`        |                 |       |
+| MutDropFirst.cfg            | FAIL `NeverEmpty`         |                 |       |
+| MutDebtInMemory.cfg         | FAIL `HoldsTheLog`        |                 |       |
+| MutSettleEarly.cfg          | FAIL `HoldsTheLog`        |                 |       |
+| MutDeletesStay.cfg          | FAIL `HoldsTheLog`        |                 |       |
+| MutSightingLost.cfg         | FAIL `HoldsTheLog`        |                 |       |
+| MutWithdrawnSeenOnly.cfg    | FAIL `HoldsTheLog`        |                 |       |
+| MutSkippedForgotten.cfg     | FAIL `HoldsTheLog`        |                 |       |
+| MutVersionRefusesPerson.cfg | FAIL `PersonsDeleteHolds` |                 |       |
+| MutHiddenReturns.cfg        | FAIL `PersonsDeleteHolds` |                 |       |
+| MutOldNotRecognised.cfg     | FAIL `HoldsTheLog`        |                 |       |
+| MutAnswerKept.cfg           | FAIL `NotReportedSaved`   |                 |       |
 
 `Upgraded` and `MutOldNotRecognised` start on the older build and update at any
 moment. Run one with

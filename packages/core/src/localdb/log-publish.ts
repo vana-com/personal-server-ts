@@ -2349,7 +2349,9 @@ async function operationsFor(
       [connectionId, stream, ...group],
     );
     const held = new Set(rows.map((row) => row.pk_hash));
-    for (const row of rows)
+    for (const row of rows) {
+      // What a refused run left (`withdrawRunRows`): shown here, never sent.
+      if (row.stamp_o < 0) continue;
       ops.set(row.pk_hash, {
         kind: "upsert",
         stream,
@@ -2360,6 +2362,7 @@ async function operationsFor(
         firstSeen: row.first_o,
         value: JSON.parse(await bodyText(deps, connectionId, stream, row)),
       });
+    }
     const gone = group.filter((pk) => !held.has(pk));
     if (gone.length === 0) continue;
     const goneMarks = gone.map(() => "?").join(",");

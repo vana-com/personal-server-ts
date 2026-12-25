@@ -11,6 +11,7 @@ import {
 import { publishLog } from "../../../core/src/localdb/log-publish.js";
 import { RegistryUnavailableError } from "../../../core/src/stream-sync/ports.js";
 import { createLocalSync } from "../../../core/src/localdb/index.js";
+import { endRequest } from "../../../core/src/test-utils/run-end.js";
 import { withOrigin } from "../../../core/src/localdb/merge.js";
 
 // A device collects with an older connector while another device, already on a
@@ -372,19 +373,8 @@ describe("an import that a newer connector version refuses", () => {
       await collect(device, "first", OLD, { k: "a" })
     )();
     await device.cycle();
-    const keyed = createLocalSync(device.deps, {
-      resolveArtifact: async () => ({
-        connector: CONNECTOR,
-        version: NEW,
-        streams: STREAMS.map((name) => ({
-          name,
-          semantics: "mutable_state" as const,
-          primaryKey: ["id", "v"],
-          coverageStrategy: "full_inventory" as const,
-        })),
-      }),
-    });
-    const same = { ...device, sync: keyed } as Device;
+    const same = keyedBy(device, ["id", "v"]);
+    const keyed = same.sync;
     const end = await collect(same, "keyed", NEW, { k: "b" }, { whole: true });
     expect(await end()).toMatchObject({ updateRequired: false });
     await keyed.cycle();
@@ -394,6 +384,97 @@ describe("an import that a newer connector version refuses", () => {
       updateRequired: true,
       coveredStreams: [],
     });
+  });
+
+  it("reads nothing again when the refused run had only new keys", async () => {
+    const w = await world({ streams: STREAMS.length });
+    const device = await w.device("only");
+    await (
+      await collect(device, "first", OLD, { k: "a" })
+    )();
+    await device.cycle();
+    const keyed = keyedBy(device, ["id", "v"]);
+    const before = device.gets.length;
+    for (const runId of ["one", "two", "three"]) {
+      await (
+        await collect(keyed, runId, NEW, { k: "b" }, { whole: true })
+      )();
+      await keyed.sync.cycle();
+      expect(await shown(device)).toEqual(both("k=a"));
+    }
+    expect(device.gets.length).toBe(before);
+  });
+
+  it("gets back a row that only a skipped segment held", async () => {
+    // The refused run wrote a key this device did not have, and the log's row
+    // for it came after.
+    const { behind } = await overtaken({
+      cloud: { n: "b" },
+      refused: { n: "c" },
+    });
+    await behind.cycle();
+    expect(await shown(behind)).toEqual(both("k=a n=b"));
+  });
+
+  it.each(["replaced", "deleted"])(
+    "gets back a row that a run with another key %s",
+    async (how) => {
+      // A key is its values: `v` = "k" names the row that `id` = "k" does.
+      const w = await world({ streams: STREAMS.length });
+      const device = await w.device("only");
+      await (
+        await collect(device, "first", OLD, { k: "a" })
+      )();
+      await device.cycle();
+      const keyed = keyedBy(device, ["v"]);
+      const observedAt = ++observed;
+      device.deps.stampClock.refresh(observedAt);
+      await keyed.sync.intake.begin("keyed", {
+        connector: CONNECTOR,
+        artifactDigest: `${CONNECTOR}@${NEW}`,
+        owner: { address: OWNER, leaseId: null },
+        wantFull: true,
+        observedAt,
+      });
+      await keyed.sync.intake.batch("keyed", {
+        batch: 0,
+        records: STREAMS.map((stream) => ({
+          stream,
+          ...(how === "deleted" ? { op: "delete" as const } : {}),
+          data: { id: "z", v: "k" },
+        })),
+      });
+      await keyed.sync.intake.end(
+        "keyed",
+        endRequest({
+          lastBatch: 0,
+          streams: STREAMS,
+          [how === "deleted" ? "deleted" : "live"]: STREAMS,
+          provenFullStreams: STREAMS,
+        }),
+      );
+      expect(await shown(device)).toEqual(both(how === "deleted" ? "" : "z=k"));
+      await keyed.sync.cycle();
+      expect(await shown(device)).toEqual(both("k=a"));
+    },
+  );
+
+  it("does not ask for an update after a run that only came too late", async () => {
+    const w = await world({ streams: STREAMS.length });
+    const device = await w.device("only", { dbFile: tempDbFile() });
+    const endLate = await collect(device, "late", NEW, { k: "late" });
+    await (
+      await collect(device, "newer", NEW, { k: "b" })
+    )();
+    const answer = await endLate();
+    expect(answer).toMatchObject({ updateRequired: false });
+    const reasons = await device.db.query(
+      "SELECT DISTINCT reason FROM run_streams WHERE run_id = 'late'",
+    );
+    expect(reasons).toEqual([{ reason: "out_of_order" }]);
+    const next = await device.restart();
+    await next.sync.cycle();
+    expect(await next.sync.intake.end("late", {} as never)).toEqual(answer);
   });
 
   it("a later import with the newer version starts from the cloud's rows", async () => {
@@ -481,6 +562,316 @@ describe("what the refused run deleted and what later runs saw", () => {
       expect(await shown(fresh)).toEqual(both("extra=c k=d"));
     },
   );
+});
+
+const person = (instance: string) =>
+  instance === "handle" ? { connector: CONNECTOR, namespace: "" } : null;
+/** The person deletes one record of every stream, as the app does. */
+async function deleteAsPerson(
+  device: Device,
+  key: string,
+  sync: Device["sync"] = device.sync,
+) {
+  device.deps.stampClock.refresh(++observed);
+  const remove = sync.ownerRecordDelete(
+    person,
+    (connector, version) => `${connector}@${version ?? OLD}`,
+  );
+  const results = [];
+  for (const stream of STREAMS)
+    results.push(
+      (await remove({ instance: "handle", stream, recordKey: key })).kind,
+    );
+  return results;
+}
+
+/** The device with a connector that changed the key of every stream. */
+const keyedBy = (device: Device, primaryKey: readonly string[]) =>
+  ({
+    ...device,
+    sync: createLocalSync(device.deps, {
+      resolveArtifact: async () => ({
+        connector: CONNECTOR,
+        version: NEW,
+        streams: STREAMS.map((name) => ({
+          name,
+          semantics: "mutable_state" as const,
+          primaryKey: [...primaryKey],
+          coverageStrategy: "full_inventory" as const,
+        })),
+      }),
+    }),
+  }) as Device;
+
+describe("a record the person deletes under an older connector version", () => {
+  const rows = { k: "a", secret: "a" };
+  async function twoDevices(
+    options: Parameters<World["device"]>[1] = {},
+    publishWhileCollecting = false,
+  ) {
+    const w = await world({
+      streams: STREAMS.length,
+      publishWhileCollecting,
+    });
+    const updated = await w.device("updated");
+    const behind = await w.device("behind", options);
+    await (
+      await collect(behind, "first", OLD, rows, { whole: true })
+    )();
+    await behind.cycle();
+    await updated.cycle();
+    const everywhere = async (
+      value: string,
+      device: Device = behind,
+      sync: Device["sync"] = device.sync,
+    ) => {
+      for (let i = 0; i < 2; i += 1) {
+        await sync.cycle();
+        expect(await shown(device)).toEqual(both(value));
+      }
+      await updated.cycle();
+      expect(await shown(updated)).toEqual(both(value));
+      const fresh = await w.device("fresh");
+      await fresh.cycle();
+      expect(await shown(fresh)).toEqual(both(value));
+    };
+    return { w, updated, behind, everywhere };
+  }
+
+  it.each([false, true])(
+    "is gone everywhere when another device saved with a newer one meanwhile (publish while collecting: %s)",
+    async (publishWhileCollecting) => {
+      const { w, updated, behind, everywhere } = await twoDevices(
+        {},
+        publishWhileCollecting,
+      );
+      const endCloud = await collect(updated, "cloud", NEW, { k: "b" });
+      expect(await deleteAsPerson(behind, "secret")).toEqual(both("deleted"));
+      await endCloud();
+      await updated.cycle();
+      await everywhere("k=b");
+      // Older clients read the segment as any other: the newer version stays.
+      const segments = await w.segments();
+      const head = segments.get(Math.max(...segments.keys()))!;
+      expect(head.operations.map(({ kind }) => kind)).toEqual(both("delete"));
+      expect(head.streams.map(({ profile }) => profile.version)).toEqual(
+        both(NEW),
+      );
+    },
+  );
+
+  it("is accepted when the device already knows the newer version", async () => {
+    const { updated, behind, everywhere } = await twoDevices();
+    await (
+      await collect(updated, "cloud", NEW, { k: "b" })
+    )();
+    await updated.cycle();
+    await behind.cycle();
+    expect(await deleteAsPerson(behind, "secret")).toEqual(both("deleted"));
+    await everywhere("k=b");
+  });
+
+  it("is accepted when a newer version wrote the stream's cursor", async () => {
+    const { behind, everywhere } = await twoDevices();
+    await behind.db.batch([
+      {
+        sql: "UPDATE stream_state SET cursor_version = ?, needs_full = 0",
+        params: [NEW],
+      },
+      {
+        sql: "UPDATE connections SET checkpoint = ?",
+        params: [
+          JSON.stringify(Object.fromEntries(STREAMS.map((s) => [s, 1]))),
+        ],
+      },
+    ]);
+    expect(await deleteAsPerson(behind, "secret")).toEqual(both("deleted"));
+    await everywhere("k=a");
+  });
+
+  it("is kept through a restart when it was made offline", async () => {
+    const { updated, behind, everywhere } = await twoDevices({
+      dbFile: tempDbFile(),
+    });
+    const endCloud = await collect(updated, "cloud", NEW, { k: "b" });
+    const online = { ...behind.deps.registry };
+    const offline = async () => {
+      throw new RegistryUnavailableError("offline");
+    };
+    Object.assign(behind.deps.registry, {
+      read: offline,
+      listControlRows: offline,
+      listOwnerRows: offline,
+      listStreamRows: offline,
+    });
+    expect(await deleteAsPerson(behind, "secret")).toEqual(both("deleted"));
+    await endCloud();
+    await updated.cycle();
+    Object.assign(behind.deps.registry, online);
+    const next = await behind.restart();
+    await everywhere("k=b", { ...behind, db: next.db } as Device, next.sync);
+  });
+
+  it("is accepted after the log refused another key for the stream", async () => {
+    const { behind, everywhere } = await twoDevices();
+    const keyed = keyedBy(behind, ["id", "v"]);
+    await (
+      await collect(keyed, "keyed", NEW, { k: "b" }, { whole: true })
+    )();
+    await keyed.sync.cycle();
+    expect(await shown(behind)).toEqual(both("k=a secret=a"));
+    expect(await deleteAsPerson(behind, "secret", keyed.sync)).toEqual(
+      both("deleted"),
+    );
+    await everywhere("k=a", behind, keyed.sync);
+  });
+
+  it("does not let an import delete with an older version", async () => {
+    const { updated, behind } = await twoDevices();
+    const endCloud = await collect(updated, "cloud", NEW, { k: "b" });
+    const [stream] = STREAMS;
+    // The same request, and every way to ask for the exemption.
+    const request = {
+      connector: CONNECTOR,
+      artifactDigest: `${CONNECTOR}@${OLD}`,
+      owner: { address: OWNER, leaseId: null },
+      selectedStreams: [stream],
+      streams: [{ name: stream, resumed: true }],
+      observedAt: ++observed,
+      ownerDelete: true,
+    };
+    behind.deps.stampClock.refresh(observed);
+    const begin = behind.sync.intake.begin as (
+      ...args: unknown[]
+    ) => Promise<unknown>;
+    await begin(
+      "import",
+      request,
+      { ownerDelete: true },
+      { ownerDelete: true },
+    );
+    await behind.sync.intake.batch("import", {
+      batch: 0,
+      records: [
+        {
+          stream: stream!,
+          op: "delete",
+          key: "secret",
+          data: { id: "secret" },
+        },
+      ],
+    });
+    await behind.sync.intake.end("import", {
+      wireDialect: "connector-end-evidence/1",
+      lastBatch: 0,
+      selectedStreams: [stream],
+      done: { status: "succeeded", recordsEmitted: 1 },
+      errors: [],
+      checkpoints: {},
+      preflightExcludedStreams: [],
+      detailCoverage: {},
+      invalidDetailCoverageStreams: [],
+      wholeStreamEvidence: [],
+    } as never);
+    await endCloud();
+    await updated.cycle();
+    await behind.cycle();
+    expect(await shown(behind)).toEqual(both("k=b secret=a"));
+    await updated.cycle();
+    expect(await shown(updated)).toEqual(both("k=b secret=a"));
+  });
+
+  it("stays hidden, unsent, where an older build had refused it", async () => {
+    const { updated, behind } = await twoDevices({ dbFile: tempDbFile() });
+    const endCloud = await collect(updated, "cloud", NEW, { k: "b" });
+    await deleteAsPerson(behind, "secret");
+    const ids = (
+      await behind.db.query<{ run_id: string }>(
+        "SELECT run_id FROM runs WHERE run_id <> 'first'",
+      )
+    ).map(({ run_id }) => run_id);
+    // Those builds did not mark the run.
+    await behind.db.batch([
+      {
+        sql: "UPDATE runs SET begin_response = json_remove(begin_response, '$.ownerDelete')",
+        params: [],
+      },
+    ]);
+    await endCloud();
+    await updated.cycle();
+    await behind.sync.apply();
+    for (const [i, id] of ids.entries())
+      await removeAsOlderBuildsDid(behind, id, [STREAMS[i]!]);
+    await behind.db.batch([{ sql: "DELETE FROM record_changes", params: [] }]);
+    const next = await behind.restart();
+    const device = { ...behind, db: next.db, sync: next.sync } as Device;
+    await device.sync.cycle();
+    expect(await shown(device)).toEqual(both("k=b"));
+    // A refused import later reads the log again. The record stays hidden, and
+    // what that import took over comes back.
+    const endNext = await collect(updated, "next", "0.3.40", { k: "d" });
+    await (
+      await collect(device, "refused", NEW, { k: "c" })
+    )();
+    await endNext();
+    await updated.cycle();
+    await device.sync.cycle();
+    expect(await shown(device)).toEqual(both("k=d"));
+    await updated.cycle();
+    expect(await shown(updated)).toEqual(both("k=d secret=a"));
+  });
+
+  it("is sent as the person's after a refused import that deleted it too", async () => {
+    const { w, updated, behind } = await twoDevices();
+    const endCloud = await collect(updated, "cloud", NEW, { k: "b" });
+    await deleteAsPerson(behind, "secret");
+    await (
+      await collect(behind, "refused", OLD, {}, { deletes: ["secret"] })
+    )();
+    await endCloud();
+    await updated.cycle();
+    await behind.cycle();
+    const segments = await w.segments();
+    const head = segments.get(Math.max(...segments.keys()))!;
+    expect(head.operations).toHaveLength(2);
+    for (const operation of head.operations)
+      expect(operation).toMatchObject({
+        kind: "delete",
+        stamp: { r: expect.stringMatching(/^behind-/) },
+      });
+  });
+
+  it("is still sent after a refused import that listed the record again", async () => {
+    const { updated, behind } = await twoDevices();
+    const endCloud = await collect(updated, "cloud", NEW, { k: "b" });
+    await deleteAsPerson(behind, "secret");
+    await (
+      await collect(behind, "refused", OLD, { k: "c", secret: "c" })
+    )();
+    await endCloud();
+    await updated.cycle();
+    // The refused rows cannot be settled: the first segment is gone.
+    const first = behind.puts.find((key) => isSegment(key))!;
+    const get = behind.deps.blobs.get;
+    behind.deps.blobs.get = async (key: string) =>
+      key === first ? null : get(key);
+    for (let i = 0; i < 4; i += 1) await behind.cycle().catch(() => {});
+    expect(await shown(behind)).toEqual(both("k=b"));
+    await updated.cycle();
+    expect(await shown(updated)).toEqual(both("k=b"));
+  });
+
+  it("deletes the whole source too", async () => {
+    const { updated, behind } = await twoDevices();
+    const endCloud = await collect(updated, "cloud", NEW, { k: "b" });
+    await endCloud();
+    await updated.cycle();
+    await behind.sync.deleter.requestConnectionDelete(CONNECTOR);
+    await behind.cycle();
+    await updated.sync.cycle();
+    expect(await shown(behind)).toEqual(both(""));
+    expect(await shown(updated)).toEqual(both(""));
+  });
 });
 
 describe("while the log cannot be read again", () => {
@@ -594,6 +985,65 @@ describe("while the log cannot be read again", () => {
     expect(await shown(updated)).toEqual(all);
   });
 
+  it("sends the other changes of a source that keeps a leftover row", async () => {
+    let first = "";
+    const { behind, updated } = await owing((key) => key === first);
+    first = behind.puts.find((key) => isSegment(key))!;
+    for (let i = 0; i < 4; i += 1) await behind.cycle().catch(() => {});
+    // `older` is such a row. A change of its key still waits.
+    await behind.db.batch(
+      withOrigin("local", [
+        {
+          sql: "UPDATE records SET body_sha256 = 'pending' WHERE record_key = 'older'",
+          params: [],
+        },
+      ]),
+    );
+    await (
+      await collect(behind, "newer", NEW, { mine: "d" })
+    )();
+    await behind.cycle();
+    await updated.cycle();
+    expect(await shown(updated)).toEqual(both("k=b mine=d older=a"));
+  });
+
+  it("a row that an import no longer lists can return, until the next full import", async () => {
+    // The refused run deleted `gone`. The log still holds it, and the next
+    // import cannot drop what this device does not have.
+    const state = { down: false };
+    const { behind, updated } = await overtaken({
+      first: { k: "a", gone: "a" },
+      refused: { k: "c" },
+      deletes: ["gone"],
+      device: {
+        beforeGet: async () => {
+          if (state.down) throw new Error("storage is down");
+        },
+      },
+    });
+    await behind.sync.apply();
+    state.down = true;
+    for (let i = 0; i < 3; i += 1) await behind.cycle().catch(() => {});
+    await (
+      await collect(behind, "full", NEW, { k: "d" }, { whole: true })
+    )();
+    await behind.cycle();
+    expect(await shown(behind)).toEqual(both("k=d"));
+    state.down = false;
+    await behind.cycle();
+    await updated.cycle();
+    // The cloud and every device agree on it.
+    expect(await shown(updated)).toEqual(both("gone=a k=d"));
+    expect(await shown(behind)).toEqual(both("gone=a k=d"));
+    await (
+      await collect(behind, "full-again", NEW, { k: "d" }, { whole: true })
+    )();
+    await behind.cycle();
+    await updated.cycle();
+    expect(await shown(behind)).toEqual(both("k=d"));
+    expect(await shown(updated)).toEqual(both("k=d"));
+  });
+
   it("survives an older build in between", async () => {
     const { behind, updated, state } = await owing(() => true);
     await expect(behind.cycle()).rejects.toThrow("storage is down");
@@ -616,7 +1066,11 @@ describe("while the log cannot be read again", () => {
 });
 
 /** What a build before this one did with a refused run: its rows go, the rest stays. */
-async function removeAsOlderBuildsDid(device: Device, runId: string) {
+async function removeAsOlderBuildsDid(
+  device: Device,
+  runId: string,
+  streams: readonly string[] = STREAMS,
+) {
   const [run] = await device.db.query<{ o: number }>(
     "SELECT o FROM runs WHERE run_id = ?",
     [runId],
@@ -624,7 +1078,7 @@ async function removeAsOlderBuildsDid(device: Device, runId: string) {
   await device.db.batch(
     withOrigin(
       "purge",
-      STREAMS.flatMap((stream) => [
+      streams.flatMap((stream) => [
         {
           sql: "DELETE FROM records WHERE connection_id = ? AND stream = ? AND stamp_o = ? AND stamp_r = ?",
           params: [CONNECTION_ID, stream, run!.o, runId],

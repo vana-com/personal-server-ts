@@ -12,6 +12,13 @@
  * commit schedules the publication that carries the tombstone to every device,
  * exactly as for a connector's own explicit delete.
  *
+ * No connector version refuses it: begin marks the run as the person's
+ * (run-intake.ts; never a host's request), it takes the key
+ * and version the stream has on this device, and the plan leaves the published
+ * key and version as they are (`publish-plan.ts`). So a delete that another
+ * device's newer connector overtakes is still published, and older clients
+ * read it as any other delete in the log.
+ *
  * The run is not a full read of the stream (`resumed: true`), so it can never
  * replace the stream whole, and it saves no cursor (`checkpoints: {}`), so the
  * connector's own cursor stays as it was.
@@ -131,6 +138,17 @@ export function createOwnerRecordDelete(
           retryable: true,
         };
       }
+      // `begin` applied what other devices saved, which can have keyed the
+      // stream again or removed the record.
+      const current = await query.getRecord({
+        connectionId: input.instance,
+        stream: input.stream,
+        recordKey: input.recordKey,
+      });
+      if (!current) {
+        await deps.intake.abort(runId, "cancelled").catch(() => undefined);
+        return { kind: "not_found" };
+      }
       await deps.intake.batch(runId, {
         batch: 0,
         records: [
@@ -138,7 +156,7 @@ export function createOwnerRecordDelete(
             stream: input.stream,
             op: "delete",
             key: input.recordKey,
-            data: JSON.parse(record.body),
+            data: JSON.parse(current.body),
           },
         ],
       });
@@ -169,13 +187,18 @@ export function createOwnerRecordDelete(
         };
       throw error;
     }
-    // The run's end is the commit: the row must be gone now.
+    // The run's end is the commit: the row must be gone now. An end that
+    // refused the delete stored it nowhere, whatever became of the row.
+    const [decided] = await deps.db.query<{ decision: string | null }>(
+      "SELECT decision FROM run_streams WHERE run_id=? AND stream=?",
+      [runId, input.stream],
+    );
     const remains = await query.getRecord({
       connectionId: input.instance,
       stream: input.stream,
       recordKey: input.recordKey,
     });
-    if (remains)
+    if (remains || decided?.decision === "refused")
       return {
         kind: "refused",
         code: "delete_not_applied",
