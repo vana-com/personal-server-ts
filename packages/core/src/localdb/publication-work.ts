@@ -9,6 +9,13 @@ export const ELIGIBLE_CHANGE = `origin IN ('local', 'import', 'refresh')
       AND r.run_id=record_changes.stamp_r AND r.o=record_changes.stamp_o
       AND r.admitting = 0 AND rs.decision IN ('refused','discarded'))`;
 
+/**
+ * Whether run `r` is a record delete of the person (`owner-delete.ts`). The
+ * mark is written by run intake for that caller only: nothing in a host's
+ * request sets it.
+ */
+export const OWNER_DELETE_RUN = `COALESCE(json_extract(r.begin_response, '$.ownerDelete'), 0) = 1`;
+
 export const PENDING_RUN = `r.state = 'ended'
   AND rs.decision IN ('publish', 'noop', 'deferred')
   AND rs.publication_state = 'pending'`;

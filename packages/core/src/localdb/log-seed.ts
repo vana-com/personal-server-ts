@@ -36,7 +36,7 @@ export async function seedFromRecords(
         SELECT r.connection_id,r.stream,r.pk_hash,r.record_key,'upsert',r.stamp_o,r.stamp_r,'import'
           FROM records r
           JOIN stream_state s ON s.connection_id=r.connection_id AND s.stream=r.stream
-         WHERE r.connection_id=?
+         WHERE r.connection_id=? AND r.stamp_o >= 0
            AND NOT EXISTS (SELECT 1 FROM record_changes c
                             WHERE c.connection_id=r.connection_id AND c.stream=r.stream
                               AND c.pk_hash=r.pk_hash AND c.seq > s.publish_watermark)`,

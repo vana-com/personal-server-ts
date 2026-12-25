@@ -374,7 +374,7 @@ async function applyDelete(
 
 async function partial(deps: LocalSyncDeps, id: string) {
   const rows = await deps.db.query(
-    "SELECT 1 FROM connections WHERE connection_id = ? AND apply_partial = 1",
+    "SELECT 1 FROM connections WHERE connection_id = ? AND apply_partial & 1",
     [id],
   );
   return rows.length > 0;
