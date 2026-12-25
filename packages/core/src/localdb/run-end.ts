@@ -41,7 +41,6 @@ import {
   type StandingRow,
 } from "./plan-inputs.js";
 import { deleteRunRecords, mergeIncoming, withOrigin } from "./merge.js";
-import { withoutRefused } from "./refused-answer.js";
 import { decideReplace } from "./replace.js";
 import { UPSERT_RANK } from "./log-batch.js";
 
@@ -437,7 +436,7 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
         let queued = false;
         let lateAdmission = false;
         let updateRequired = false;
-        const needFullRead = new Set<string>();
+        const keyChanged = new Set<string>();
         const outcome = plan.outcome;
         const retry = outcome === "retry_pending";
         const observations = Object.values(req.streams);
@@ -484,6 +483,9 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
                     ? { observedAt: stream.floor_o, runId: stream.floor_r }
                     : null,
               },
+              // Rows an admitting run showed are kept whatever becomes of it,
+              // so they would be sent.
+              unsent: stream.head_version === 0 && run.admitting !== 1,
             },
             {
               runId,
@@ -501,30 +503,21 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
             stream.marked_reason === "connector_update_required" ||
             (decision.kind === "refused" &&
               decision.reason === "connector_update_required");
-          if (
-            decision.kind === "refused" &&
-            decision.reason === "full_read_required"
-          )
-            needFullRead.add(stream.stream);
+          if (decision.kind === "refused" && decision.reason === "key_changed")
+            keyChanged.add(stream.stream);
           const accepted = decision.kind !== "refused";
-          // A changed key replaces the old rows whatever the stream's coverage.
-          // Publish may need several rounds for that, and after the first the
-          // published key is already the new one: the mark carries it on.
-          const startsOver =
-            decision.kind === "publish" && decision.replacesBase;
           const replace =
             accepted &&
             full &&
-            (startsOver ||
-              decideReplace({
-                stream: stream.stream,
-                coverageStrategy: stream.coverage_strategy,
-                semantics: stream.semantics,
-                outcome,
-                streamMode: declarations[stream.stream]!.mode,
-                coveredStreams: plan.covered,
-                provenFullStreams: plan.provenFull,
-              }));
+            decideReplace({
+              stream: stream.stream,
+              coverageStrategy: stream.coverage_strategy,
+              semantics: stream.semantics,
+              outcome,
+              streamMode: declarations[stream.stream]!.mode,
+              coveredStreams: plan.covered,
+              provenFullStreams: plan.provenFull,
+            });
           statements.push({
             sql: "UPDATE run_streams SET decision = ?, reason = ?, replace = ?, full_read = ?, publication_state = ?, publication_reason = ? WHERE run_id = ? AND stream = ?",
             params: [
@@ -812,35 +805,41 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
               ),
           );
         }
-        const acceptedCovered = raw
-          ? plan.covered.filter((name) => results[name]?.state !== "discarded")
-          : plan.covered;
-        const receiptPlan = raw
-          ? {
-              ...plan,
-              covered: acceptedCovered,
-              unconfirmed:
-                plan.unconfirmed ||
-                (plan.covered.length > 0 && acceptedCovered.length === 0),
-              provenFull: plan.provenFull.filter((name) =>
-                acceptedCovered.includes(name),
-              ),
-              outcome:
-                acceptedCovered.length < plan.covered.length
-                  ? acceptedCovered.length > 0
-                    ? ("partial" as const)
-                    : ("failed" as const)
-                  : plan.outcome,
-              streamStatus: Object.fromEntries(
-                Object.keys(req.streams).map((name) => [
-                  name,
-                  acceptedCovered.includes(name)
-                    ? ("succeeded" as const)
-                    : ("held" as const),
-                ]),
-              ),
-            }
-          : plan;
+        // The older answer names a refused old connector with `updateRequired`
+        // alone. It has no such word for a changed key, so there, too, the
+        // stream is left out of what was covered.
+        const acceptedCovered = plan.covered.filter((name) =>
+          raw ? results[name]?.state !== "discarded" : !keyChanged.has(name),
+        );
+        const receiptPlan =
+          raw || acceptedCovered.length < plan.covered.length
+            ? {
+                ...plan,
+                covered: acceptedCovered,
+                unconfirmed:
+                  plan.unconfirmed ||
+                  (plan.covered.length > 0 && acceptedCovered.length === 0),
+                provenFull: plan.provenFull.filter((name) =>
+                  acceptedCovered.includes(name),
+                ),
+                outcome:
+                  acceptedCovered.length < plan.covered.length
+                    ? acceptedCovered.length > 0
+                      ? ("partial" as const)
+                      : ("failed" as const)
+                    : plan.outcome,
+                ...(raw && {
+                  streamStatus: Object.fromEntries(
+                    Object.keys(req.streams).map((name) => [
+                      name,
+                      acceptedCovered.includes(name)
+                        ? ("succeeded" as const)
+                        : ("held" as const),
+                    ]),
+                  ),
+                }),
+              }
+            : plan;
         // Uncovered streams whose upserts this end merged (refused ones are
         // dropped). A stream whose every upsert a newer delete shadowed saved
         // nothing, so it is not kept.
@@ -866,14 +865,11 @@ export function createRunEndStore(deps: LocalSyncDeps): RunEndStore {
                     ? ("partial" as const)
                     : receiptPlan.outcome,
               };
-        const response = withoutRefused(
-          answer(
-            keptReceiptPlan,
-            queued ? "queued" : saved ? "checkpoint_only" : "no_checkpoint",
-            updateRequired,
-            keptStreams,
-          ),
-          needFullRead,
+        const response = answer(
+          keptReceiptPlan,
+          queued ? "queued" : saved ? "checkpoint_only" : "no_checkpoint",
+          updateRequired,
+          keptStreams,
         );
         statements.push(...cleanup(response));
         // Counts above are a planning hint. Intake does not use the connection

@@ -1,4 +1,7 @@
-import { planStreamStep } from "../stream-sync/publish-plan.js";
+import {
+  planStreamStep,
+  type RefusedReason,
+} from "../stream-sync/publish-plan.js";
 import type { LocalSyncDeps } from "./deps.js";
 import type { SqlStatement } from "./driver.js";
 import {
@@ -413,14 +416,11 @@ export async function heldRunStamp(
 }
 
 /**
- * The streams of a run whose upserts wait staged for run end. `blocked`: run
- * end would refuse the connector with `connector_update_required` today, as it
- * is below the version floor or the head's version, or brings a primary key the
- * head does not accept from this version. `rekeyed`: a newer connector changed
- * the primary key; only a run that read the stream whole may replace the old
- * rows, which run end decides, and until then its rows must not stand beside
- * them under a second key. It asks `planStreamStep` with the facts run end gives
- * it and no commit order, so `out_of_order` never refuses an upsert here.
+ * The streams of a run whose connector run end would refuse today, with the
+ * reason: `connector_update_required` (below the version floor or the head's
+ * version, or a primary key the head does not accept from this version) or
+ * `key_changed`. It asks `planStreamStep` with the facts run end gives it and
+ * no commit order, so `out_of_order` never refuses an upsert here.
  */
 export async function connectorBlockedStreams(
   deps: LocalSyncDeps,
@@ -432,16 +432,14 @@ export async function connectorBlockedStreams(
     readonly artifact_version: string;
   },
 ): Promise<{
-  readonly blocked: Set<string>;
-  readonly rekeyed: Set<string>;
+  readonly blocked: Map<string, RefusedReason>;
   readonly facts: Map<string, StreamFacts>;
 }> {
   const [connection] = await deps.db.query<{ connector: string }>(
     "SELECT connector FROM connections WHERE connection_id = ?",
     [run.connection_id],
   );
-  if (!connection)
-    return { blocked: new Set(), rekeyed: new Set(), facts: new Map() };
+  if (!connection) return { blocked: new Map(), facts: new Map() };
   const rows = await deps.db.query<
     StreamPlanRow & StandingRow & { stream: string; local_primary_key: string }
   >(
@@ -456,8 +454,7 @@ export async function connectorBlockedStreams(
       WHERE rs.run_id = ?`,
     [run.connection_id, runId],
   );
-  const blocked = new Set<string>();
-  const rekeyed = new Set<string>();
+  const blocked = new Map<string, RefusedReason>();
   const facts = new Map<string, StreamFacts>();
   for (const row of rows) {
     facts.set(row.stream, {
@@ -490,10 +487,7 @@ export async function connectorBlockedStreams(
         seed: "none",
       },
     );
-    if (decision.kind !== "refused") continue;
-    if (decision.reason === "connector_update_required")
-      blocked.add(row.stream);
-    if (decision.reason === "full_read_required") rekeyed.add(row.stream);
+    if (decision.kind === "refused") blocked.set(row.stream, decision.reason);
   }
-  return { blocked, rekeyed, facts };
+  return { blocked, facts };
 }

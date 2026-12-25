@@ -3,8 +3,6 @@ import { dropUnpublishedCursors } from "./cursor.js";
 import type { SqlStatement } from "./driver.js";
 import type { RefusedReason } from "../stream-sync/publish-plan.js";
 import { dropRunRows, withOrigin } from "./merge.js";
-import { withoutRefused } from "./refused-answer.js";
-import { readEndReceipt } from "./run-receipts.js";
 
 /**
  * C.2 step 3: a run accepted at `end` but now refused is un-written in ONE
@@ -56,29 +54,8 @@ export async function unwriteRefusedRun(
  WHERE run_id = ? AND stream = ?`,
     params: [input.reason, input.reason, input.runId, input.stream],
   };
-  // The stored answer said the stream was saved. For an old connector it is
-  // left as it was.
-  const receipt =
-    input.reason === "full_read_required"
-      ? await readEndReceipt(deps.db, input.runId)
-      : null;
-  const corrected: SqlStatement[] = receipt
-    ? [
-        {
-          sql: "UPDATE runs SET end_response = ? WHERE run_id = ?",
-          params: [
-            JSON.stringify(withoutRefused(receipt, new Set([input.stream]))),
-            input.runId,
-          ],
-        },
-      ]
-    : [];
   if (run.admitting === 1) {
-    await deps.db.batch([
-      refuse,
-      dropUnpublishedCursors(input.connectionId),
-      ...corrected,
-    ]);
+    await deps.db.batch([refuse, dropUnpublishedCursors(input.connectionId)]);
     deps.logger.info(
       {
         connectionId: input.connectionId,
@@ -95,7 +72,6 @@ export async function unwriteRefusedRun(
       ...dropRunRows(input.connectionId, input.stream, run.o, input.runId),
       refuse,
       dropUnpublishedCursors(input.connectionId),
-      ...corrected,
     ]),
   );
   deps.logger.info(

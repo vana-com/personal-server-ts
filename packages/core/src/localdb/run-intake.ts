@@ -49,17 +49,9 @@ import {
   fenceApply,
 } from "./delete-epoch.js";
 import { compareSemver } from "../stream-sync/semver.js";
-import { blockUpward } from "../stream-sync/run-finish-plan.js";
 import type { ConnectionRow } from "./deps.js";
 import { announceRecordsCommitted, type LocalSyncDeps } from "./deps.js";
-import type { SqlReader, SqlStatement } from "./driver.js";
-import {
-  sameKey,
-  standing,
-  STANDING_COLUMNS,
-  STANDING_JOIN,
-  type StandingRow,
-} from "./plan-inputs.js";
+import type { SqlStatement } from "./driver.js";
 import { checkRunFence } from "./fence.js";
 import { runOwnsConnectionState } from "./run-generation-guard.js";
 import {
@@ -175,7 +167,6 @@ async function readConnectionCheckpoint(
       )
     ).map((entry) => [entry.stream, entry]),
   );
-  const owed = await owedFullRead(db, id);
   const streams: Record<
     string,
     { state: JsonValue; cursorVersion: string | null }
@@ -194,76 +185,10 @@ async function readConnectionCheckpoint(
     // full the same way. Other streams' cursors still go out. (`begin` keeps
     // resuming such a stream: a retrying device run's progress cursor sits
     // on a head not yet complete.)
-    if (head === undefined || head.complete !== 1 || owed.has(stream)) continue;
+    if (head === undefined || head.complete !== 1) continue;
     streams[stream] = { state, cursorVersion: head.cursor_version };
   }
   return Object.keys(streams).length ? { connectionId: id, streams } : null;
-}
-
-/** The key each stream of a connection stands on (`standing`). */
-async function standingKeys(
-  db: SqlReader,
-  connectionId: string,
-): Promise<Map<string, string>> {
-  const rows = await db.query<
-    StandingRow & { stream: string; local_primary_key: string }
-  >(
-    `SELECT s.stream, s.primary_key AS local_primary_key,
-            s.profile_key AS local_profile_key, s.profile_version AS local_profile_version,
-            s.complete, s.floor_version, ${STANDING_COLUMNS}
-       FROM stream_state s ${STANDING_JOIN}
-      WHERE s.connection_id = ?`,
-    [connectionId],
-  );
-  return new Map(
-    rows.map((row) => [row.stream, standing(row).local_primary_key]),
-  );
-}
-
-/**
- * The streams whose newest run was refused because a connector changed the
- * primary key and the run did not read the stream whole, with the streams
- * they are read through (`stateParents`). A reader of the checkpoint has not
- * said which key its connector declares, so `begin` cannot correct it: handed
- * the old cursor again, it would be refused again, for ever. A run of the
- * stream that is accepted later ends this.
- */
-async function owedFullRead(
-  db: SqlReader,
-  connectionId: string,
-): Promise<Set<string>> {
-  const refused = await db.query<{
-    stream: string;
-    primary_key: string;
-    begin_response: string | null;
-  }>(
-    `SELECT rs.stream, rs.primary_key, r.begin_response
-       FROM runs r JOIN run_streams rs ON rs.run_id = r.run_id
-      WHERE r.connection_id = ? AND r.state = 'ended'
-        AND rs.decision = 'refused' AND rs.reason = 'full_read_required'
-        AND NOT EXISTS (SELECT 1 FROM runs n JOIN run_streams ns ON ns.run_id = n.run_id
-          WHERE n.connection_id = r.connection_id AND n.state = 'ended'
-            AND ns.stream = rs.stream AND ns.decision IN ('publish', 'noop', 'deferred')
-            AND (n.o, n.run_id) > (r.o, r.run_id))`,
-    [connectionId],
-  );
-  const owed = new Set<string>();
-  if (refused.length === 0) return owed;
-  const keys = await standingKeys(db, connectionId);
-  for (const { stream, primary_key, begin_response } of refused) {
-    const key = keys.get(stream);
-    if (key === undefined || sameKey(key, primary_key)) continue;
-    const own = new Set([stream]);
-    if (begin_response !== null)
-      blockUpward(
-        own,
-        (JSON.parse(begin_response) as BeginResponse).streams.map(
-          (d) => [d.name, d.stateParents ?? []] as const,
-        ),
-      );
-    for (const name of own) owed.add(name);
-  }
-  return owed;
 }
 
 type Run = {
@@ -700,29 +625,12 @@ export function createRunIntakeStore(
         // progress cursor is resumed as before.
         const resumable = new Set<string>();
         if (!full && isPlainObject(stored)) {
-          const keys = await standingKeys(db, id);
-          for (const stream of keys.keys())
-            if (Object.hasOwn(stored, stream)) resumable.add(stream);
-          // A connector that changed a stream's primary key starts it over:
-          // the rows it reads cannot be matched to the old ones, so it needs
-          // them all. The streams it is read through start over too, or their
-          // cursors would skip the parents whose rows it needs.
-          const rekeyed = new Set<string>();
-          for (const d of declarations.streams) {
-            const key = keys.get(d.name);
-            if (
-              key !== undefined &&
-              !sameKey(key, JSON.stringify(d.primaryKey))
-            )
-              rekeyed.add(d.name);
-          }
-          blockUpward(
-            rekeyed,
-            declarations.streams.map(
-              (d) => [d.name, d.stateParents ?? []] as const,
-            ),
+          const known = await db.query<{ stream: string }>(
+            "SELECT stream FROM stream_state WHERE connection_id=?",
+            [id],
           );
-          for (const stream of rekeyed) resumable.delete(stream);
+          for (const { stream } of known)
+            if (Object.hasOwn(stored, stream)) resumable.add(stream);
         }
         const modes = new Map(
           declarations.streams.map((d) => [
@@ -1163,21 +1071,12 @@ export function createRunIntakeStore(
         const admitting = run.admitting === 1;
         // A stream whose connector the head refuses (version floor or key) has
         // its upserts staged, not admitted: run end refuses it the same way.
-        // So has one whose key a newer connector changed, until run end knows
-        // whether the run read it whole.
-        const { blocked, rekeyed, facts } = admitting
+        const { blocked, facts } = admitting
           ? await connectorBlockedStreams(deps, runId, run)
-          : {
-              blocked: new Set<string>(),
-              rekeyed: new Set<string>(),
-              facts: new Map(),
-            };
+          : { blocked: new Map<string, string>(), facts: new Map() };
         // Keep the previous singleton snapshot visible until the run ends.
         const admitted = upserts.filter(
-          (u) =>
-            !blocked.has(u.stream) &&
-            !rekeyed.has(u.stream) &&
-            !streams.get(u.stream)!.singleton,
+          (u) => !blocked.has(u.stream) && !streams.get(u.stream)!.singleton,
         );
         const admittedStreams = [...new Set(admitted.map((u) => u.stream))];
         const admission =
@@ -1209,20 +1108,15 @@ export function createRunIntakeStore(
             : [];
         // The mark outlives the batch: run end reports `updateRequired` for it
         // even when another refusal (commit order) comes first there.
-        const upserted = [...new Set(upserts.map((u) => u.stream))];
-        const blockedStreams = upserted.filter((s) => blocked.has(s));
-        const marks: SqlStatement[] = [
-          ...blockedStreams.map((stream) => ({
-            sql: "UPDATE run_streams SET reason='connector_update_required', unadmitted=1 WHERE run_id=? AND stream=?",
-            params: [runId, stream],
-          })),
-          ...upserted
-            .filter((s) => rekeyed.has(s))
-            .map((stream) => ({
-              sql: "UPDATE run_streams SET unadmitted=1 WHERE run_id=? AND stream=?",
-              params: [runId, stream],
-            })),
+        const blockedStreams = [
+          ...new Set(
+            upserts.filter((u) => blocked.has(u.stream)).map((u) => u.stream),
+          ),
         ];
+        const marks: SqlStatement[] = blockedStreams.map((stream) => ({
+          sql: "UPDATE run_streams SET reason=?, unadmitted=1 WHERE run_id=? AND stream=?",
+          params: [blocked.get(stream)!, runId, stream],
+        }));
         let outcome: Awaited<ReturnType<typeof db.batch>>;
         try {
           outcome = await commitSourceBatch(
@@ -1280,7 +1174,11 @@ export function createRunIntakeStore(
           accepted,
           deletesSkipped: 0,
           tombstoned,
-          ...(blockedStreams.length > 0 ? { updateRequired: true } : {}),
+          ...(blockedStreams.some(
+            (stream) => blocked.get(stream) === "connector_update_required",
+          )
+            ? { updateRequired: true }
+            : {}),
         };
       }),
   };

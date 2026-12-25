@@ -230,10 +230,7 @@ type StreamRow = LocalStream & {
 
 /**
  * The stream as the log last described it: the base a plan starts from. A
- * stream with no head was never described, so its own state is the base. The
- * floor is the published version too: a run's end raised the local floor to the
- * run's own version, and judged by that no run is ever newer than the floor, so
- * none could change the primary key. The plan raises it run by run.
+ * stream with no head was never described, so its own state is the base.
  */
 function asPublished(row: StreamRow): LocalStream {
   if (row.head_version === 0) return row;
@@ -246,7 +243,6 @@ function asPublished(row: StreamRow): LocalStream {
     primary_key: row.published_primary_key,
     profile_key: row.published_profile_key,
     profile_version: row.published_profile_version,
-    floor_version: row.published_profile_version ?? row.floor_version,
     complete: row.published_complete,
   };
 }
