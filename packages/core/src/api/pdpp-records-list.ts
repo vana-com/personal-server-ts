@@ -597,25 +597,27 @@ export async function listPdppRecords(
   }
 
   // spec-core §8 "List records": a page cursor is bound to the grant (owner:
-  // subject and source), stream, `fields`, `order`, every filter,
+  // subject and effective scope), stream, `fields`, `order`, every filter,
   // any `changes_since` token and the `PDPP-Version` contract; a sync token
   // to the same context minus its input token. Mismatch → `invalid_cursor`
   // (§9 RS item 21). Tokens are sealed so they reveal no position.
   const seal = ports.cursorSeal ?? defaultCursorSeal();
-  const binding = [
+  // The connections an owner's token reaches now, and the token's own fixed
+  // limit. A list or `null` inside a list, so that no limit can equal a
+  // resolved set as v1.77 bound it.
+  const resolvedSet = owner ? [...new Set(instanceIds)].sort() : undefined;
+  const tokenLimit = [
+    context.instanceIds ? [...new Set(context.instanceIds)].sort() : null,
+  ];
+  const boundTo = (ownerScope: unknown): unknown[] => [
     PDPP_VERSION,
     owner
-      ? // The owner's instance set is not in the outer binding of a sync
-        // token or a sync session's page cursor: the set can change across a
-        // whole-store restore, and the client must then hear 410
-        // `cursor_expired` (start again from `beginning`), not 400 (RS-20b).
-        // Those tokens carry the set inside the seal instead (`withSet`), so
-        // a changed set answers 410 on every store, including one whose
-        // inner token does not bind its targets. A plain page cursor binds
-        // the set (pageBinding) and answers 400: the keyset fallback's
-        // single-instance cursor carries no set, so a replay under another
-        // set would otherwise skip rows.
-        ["owner", context.subjectId ?? null, context.sourceId ?? null]
+      ? [
+          "owner",
+          context.subjectId ?? null,
+          context.sourceId ?? null,
+          ownerScope,
+        ]
       : ["grant", context.grant?.grant_id ?? null],
     stream,
     // For a `view`, the binding includes the resolved field set (§8).
@@ -631,21 +633,26 @@ export async function listPdppRecords(
       ? [["filter", rangeFilterBinding(requested.rangeFilters)]]
       : []),
   ];
-  const pageBinding = [
-    ...binding,
+  // A sync token, and a page cursor of a running sync, bind the token's own
+  // limit outside: a token of another scope gets 400. The connections it
+  // resolves to now are inside the seal: they can change under the same token
+  // (one is removed, a whole store is restored), and the client must then hear
+  // 410 `cursor_expired` and start again from `beginning` (RS-20b). A plain
+  // page cursor binds the resolved set, as v1.77 did, and answers 400: the
+  // keyset fallback's cursor over one connection names none, so a replay over
+  // another set would skip rows.
+  const syncRead = requested.changesSince !== undefined;
+  const binding = boundTo(tokenLimit);
+  const pageOf = (outer: unknown[]) => [
+    ...outer,
     requested.changesSince ?? null,
-    ...(owner && requested.changesSince === undefined
-      ? [[...new Set(instanceIds)].sort()]
-      : []),
   ];
-  // The owner's instance set as minted into a sync token or a sync
-  // session's page cursor; undefined where those tokens carry none.
-  const ownerSet = owner
-    ? JSON.stringify([...new Set(instanceIds)].sort())
-    : undefined;
+  const pageBinding = pageOf(syncRead ? binding : boundTo(resolvedSet));
+  // The resolved set as minted into a sync token or a sync page cursor;
+  // undefined where those tokens carry none.
   const sessionSet = (kind: "sync" | "page") =>
-    kind === "sync" || requested.changesSince !== undefined
-      ? ownerSet
+    owner && (kind === "sync" || syncRead)
+      ? JSON.stringify(resolvedSet)
       : undefined;
   const withSet = (kind: "sync" | "page", inner: string) => {
     const set = sessionSet(kind);
@@ -687,17 +694,20 @@ export async function listPdppRecords(
     }
     return parts[1];
   };
-  // Until v1.77 an owner's tokens named the instance set in the outer binding
-  // and nowhere inside. One that still opens under today's set is served, so
-  // an update does not end every stored sync link.
+  // Up to v1.77 a sync token named the resolved set in the outer binding and
+  // nowhere inside. One that still opens under today's set is served, so an
+  // update does not end every stored sync link.
   const openToken = async (
     kind: "sync" | "page",
-    context: readonly unknown[],
     token: string,
   ): Promise<string> => {
     let opened: string;
     try {
-      opened = await seal.open(kind, context, token);
+      opened = await seal.open(
+        kind,
+        kind === "sync" ? binding : pageBinding,
+        token,
+      );
     } catch (error) {
       if (
         sessionSet(kind) === undefined ||
@@ -705,13 +715,12 @@ export async function listPdppRecords(
         error.code !== "invalid_cursor"
       )
         throw error;
-      const [version, who, ...rest] = context;
-      const setInBinding = [
-        version,
-        [...(who as unknown[]), [...new Set(instanceIds)].sort()],
-        ...rest,
-      ];
-      return seal.open(kind, setInBinding, token);
+      const earlier = boundTo(resolvedSet);
+      return seal.open(
+        kind,
+        kind === "sync" ? earlier : pageOf(earlier),
+        token,
+      );
     }
     return withoutSet(kind, opened);
   };
@@ -722,11 +731,11 @@ export async function listPdppRecords(
       requested.changesSince === undefined ||
       requested.changesSince === "beginning"
         ? requested.changesSince
-        : await openToken("sync", binding, requested.changesSince),
+        : await openToken("sync", requested.changesSince),
     cursor:
       requested.cursor === undefined
         ? undefined
-        : await openToken("page", pageBinding, requested.cursor),
+        : await openToken("page", requested.cursor),
   };
   const sealBody = async (body: Record<string, unknown>) => ({
     ...body,

@@ -442,3 +442,171 @@ describe("owner sync token on the unswitched (legacy) store", () => {
     expect(calls.at(-1)).toBe("legacy-horizon");
   });
 });
+
+describe("links and the token's own limit", () => {
+  const seal = createCursorSeal(new Uint8Array(32).fill(3));
+  const limited = (ids: string[]): PdppTokenContext => ({
+    ...owner,
+    instanceIds: ids,
+  });
+  /** A store that hands out a link of each kind and notes what it is asked. */
+  function store(existing: string[]) {
+    const asked: { cursor?: string; changesSince?: string }[] = [];
+    const p: PdppRecordListPorts = {
+      accountMode: { read: () => "unswitched" },
+      declarations,
+      // As the route does it: the token's limit, cut to what exists now.
+      ownerInstances: (context) =>
+        context.instanceIds?.filter((id) => existing.includes(id)) ?? existing,
+      cursorSeal: seal,
+      legacy: async (plan) => {
+        asked.push({
+          cursor: plan.query.cursor,
+          changesSince: plan.query.changesSince,
+        });
+        return {
+          data: [],
+          has_more: true,
+          next_cursor: "inner-page",
+          ...(plan.query.changesSince !== undefined && {
+            next_changes_since: "inner-sync",
+          }),
+        };
+      },
+    };
+    return { p, asked };
+  }
+  const read = async (
+    p: PdppRecordListPorts,
+    context: PdppTokenContext,
+    query: Record<string, string>,
+  ) => {
+    const { body } = await listPdppRecords(p, {
+      url: `https://ps.test/v1/streams/posts/records?${new URLSearchParams(query)}`,
+      stream: "posts",
+      context,
+    });
+    return body as { next_cursor: string; next_changes_since: string };
+  };
+  const invalid = { code: "invalid_cursor", status: 400 };
+  const expired = { code: "cursor_expired", status: 410 };
+
+  it("refuses a sync link, and its page link, under a token of another scope", async () => {
+    const { p, asked } = store(["a", "b"]);
+    const start = { changes_since: "beginning" };
+    const minted = await read(p, limited(["a", "b"]), start);
+    const others = [limited(["a"]), limited(["a", "b", "c"]), owner];
+    const before = asked.length;
+    for (const context of others) {
+      await expect(
+        read(p, context, { changes_since: minted.next_changes_since }),
+      ).rejects.toMatchObject(invalid);
+      await expect(
+        read(p, context, { ...start, cursor: minted.next_cursor }),
+      ).rejects.toMatchObject(invalid);
+    }
+    expect(asked).toHaveLength(before);
+    await read(p, limited(["b", "a"]), {
+      changes_since: minted.next_changes_since,
+    });
+    expect(asked.at(-1)?.changesSince).toBe("inner-sync");
+  });
+
+  it.each([
+    ["without a limit", owner],
+    ["limited to both connections", limited(["a", "b"])],
+  ])(
+    "lets the same token %s start again when a connection is gone",
+    async (_name, context) => {
+      const start = { changes_since: "beginning" };
+      const minted = await read(store(["a", "b"]).p, context, start);
+      const later = store(["a"]);
+      await expect(
+        read(later.p, context, { changes_since: minted.next_changes_since }),
+      ).rejects.toMatchObject(expired);
+      await expect(
+        read(later.p, context, { ...start, cursor: minted.next_cursor }),
+      ).rejects.toMatchObject(expired);
+      expect(later.asked).toEqual([]);
+    },
+  );
+
+  // v1.77.2 named the connections it resolved in the binding and nowhere else.
+  const earlier = (who: unknown[], changesSince?: string | null) => [
+    PDPP_VERSION,
+    who,
+    "posts",
+    null,
+    null,
+    "desc",
+    null,
+    ...(changesSince === undefined ? [] : [changesSince]),
+  ];
+  const earlierOwner = ["owner", "owner", null, ["a", "b"]];
+
+  it.each([
+    ["without a limit", owner],
+    ["limited to both connections", limited(["a", "b"])],
+  ])(
+    "goes on from every link that v1.77.2 gave an owner's token %s",
+    async (_name, context) => {
+      const { p, asked } = store(["b", "a"]);
+      const page = await seal.seal("page", earlier(earlierOwner, null), "p1");
+      await read(p, context, { cursor: page });
+      expect(asked.at(-1)).toEqual({ cursor: "p1", changesSince: undefined });
+
+      const sync = await seal.seal("sync", earlier(earlierOwner), "s1");
+      await read(p, context, { changes_since: sync });
+      expect(asked.at(-1)).toEqual({ cursor: undefined, changesSince: "s1" });
+
+      const syncPage = await seal.seal(
+        "page",
+        earlier(earlierOwner, sync),
+        "p2",
+      );
+      await read(p, context, { changes_since: sync, cursor: syncPage });
+      expect(asked.at(-1)).toEqual({ cursor: "p2", changesSince: "s1" });
+
+      const later = store(["a"]);
+      await expect(
+        read(later.p, context, { cursor: page }),
+      ).rejects.toMatchObject(invalid);
+      expect(later.asked).toEqual([]);
+    },
+  );
+
+  it("gives a plain page link in the form that v1.77.2 reads", async () => {
+    const { next_cursor } = await read(store(["b", "a"]).p, owner, {});
+    await expect(
+      seal.open("page", earlier(earlierOwner, null), next_cursor),
+    ).resolves.toBe("inner-page");
+  });
+
+  it("goes on from links that v1.77.2 gave under a grant", async () => {
+    const context = {
+      active: true,
+      tokenKind: "client",
+      grant: {
+        grant_id: "grant-1",
+        version: "0.1.0",
+        source: { id: "source-1" },
+        streams: [
+          {
+            name: "posts",
+            instance_ids: ["a", "b"],
+            fields: ["id"],
+            required_fields: ["id"],
+          },
+        ],
+      },
+    } as unknown as PdppTokenContext;
+    const { p, asked } = store(["a", "b"]);
+    const who = ["grant", "grant-1"];
+    const sync = await seal.seal("sync", earlier(who), "s1");
+    const page = await seal.seal("page", earlier(who, null), "p1");
+    await read(p, context, { changes_since: sync });
+    expect(asked.at(-1)?.changesSince).toBe("s1");
+    await read(p, context, { cursor: page });
+    expect(asked.at(-1)?.cursor).toBe("p1");
+  });
+});
