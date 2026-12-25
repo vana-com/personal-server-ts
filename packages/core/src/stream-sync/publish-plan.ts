@@ -15,7 +15,7 @@
  * - **Version floor.** A run from a connector older than every version that
  *   registered on the stream is refused, whatever it changes (rows, key or
  *   profile, or nothing), and so is a changed primary key from a connector
- *   that is not newer than that floor. The floor never goes down, and the
+ *   that is not newer than the head's. The floor never goes down, and the
  *   published profile never goes back.
  * - **Changed primary key.** Rows under the old key cannot be matched to rows
  *   under the new one, so the stream has to start over. A stream that was
@@ -216,7 +216,16 @@ export function planStreamStep(state: PlanState, run: PlanRun): StepDecision {
   }
   const compat = writerCompatibility(base, run.primaryKey, versus);
   if (compat.kind === "connector_update_required") {
-    return { kind: "refused", reason: "connector_update_required" };
+    // The floor can stand above the head: a run at the floor's version is no
+    // older connector, so an update would not help it.
+    const newerThanHead =
+      base !== null &&
+      compareConnectorVersions(run.profile.version, base.profile.version) ===
+        "higher";
+    return {
+      kind: "refused",
+      reason: newerThanHead ? "key_changed" : "connector_update_required",
+    };
   }
   if (compat.kind === "empty_base" && !(state.unsent && run.full)) {
     return { kind: "refused", reason: "key_changed" };

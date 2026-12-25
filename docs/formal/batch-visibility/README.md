@@ -239,7 +239,8 @@ Paths are relative to packages/core/src unless qualified otherwise.
   the last is not modelled. Version floor,
   head version and key compatibility are independent of whole-connection purge.
 - packages/stream-sync/src/head.ts:486-502: same key uses base; changed key
-  requires strictly higher version; otherwise connector_update_required.
+  requires strictly higher version; otherwise connector_update_required, or
+  key_changed when only the floor, not the head, is at the run's version.
 - localdb/bootstrap.ts:42-78 writes generation from the control state, not a
   primary-key change. The old-key-row gap is deliberately retained and isolated.
 - localdb/run-intake.ts:76-83,445-454,517-546: stopped/key-type conflict and
