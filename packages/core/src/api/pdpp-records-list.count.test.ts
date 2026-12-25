@@ -4,6 +4,7 @@ import { createRecordQuery, type RecordQuery } from "../localdb/index.js";
 import type { PdppTokenContext } from "../ports/pdpp-auth.js";
 import type { StreamDeclarationRegistry } from "../storage/pdpp-records/stream-declaration.js";
 import { PdppError } from "../errors/pdpp-catalog.js";
+import { PDPP_VERSION } from "../pdpp-version.js";
 import { createCursorSeal } from "./pdpp-cursor-seal.js";
 import {
   listPdppRecords,
@@ -284,6 +285,45 @@ describe("owner sync token after a whole-store restore (RS-20b)", () => {
       sync(rsPorts(["a"]), `changes_since=${encodeURIComponent(forged)}`),
     ).rejects.toMatchObject({ code: "invalid_cursor", status: 400 });
     expect(historyCalls).toBe(before);
+  });
+
+  it("goes on from a sync link that the version before this one issued", async () => {
+    // That version sealed the instance set into the binding, not the token.
+    const issued = (instances: string[]) =>
+      seal.seal(
+        "sync",
+        [
+          PDPP_VERSION,
+          ["owner", owner.subjectId ?? null, owner.sourceId ?? null, instances],
+          "posts",
+          null,
+          null,
+          "desc",
+          null,
+        ],
+        "earlier-horizon",
+      );
+    const seen: (string | undefined)[] = [];
+    const readsOn = (instances: string[]): PdppRecordListPorts => ({
+      ...rsPorts(instances),
+      recordHistory: (async (
+        _stream: string,
+        options: { changesSince?: string },
+      ) => {
+        seen.push(options.changesSince);
+        return { data: [], hasMore: false, nextChangesSince: "next-horizon" };
+      }) as never,
+    });
+    const token = await issued(["a", "b"]);
+    await sync(
+      readsOn(["b", "a"]),
+      `changes_since=${encodeURIComponent(token)}`,
+    );
+    expect(seen).toEqual(["earlier-horizon"]);
+    await expect(
+      sync(readsOn(["a"]), `changes_since=${encodeURIComponent(token)}`),
+    ).rejects.toMatchObject({ code: "invalid_cursor", status: 400 });
+    expect(seen).toHaveLength(1);
   });
 
   it("still gives 400 under a different subject or query", async () => {

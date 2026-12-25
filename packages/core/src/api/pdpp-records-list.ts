@@ -687,6 +687,34 @@ export async function listPdppRecords(
     }
     return parts[1];
   };
+  // Until v1.77 an owner's tokens named the instance set in the outer binding
+  // and nowhere inside. One that still opens under today's set is served, so
+  // an update does not end every stored sync link.
+  const openToken = async (
+    kind: "sync" | "page",
+    context: readonly unknown[],
+    token: string,
+  ): Promise<string> => {
+    let opened: string;
+    try {
+      opened = await seal.open(kind, context, token);
+    } catch (error) {
+      if (
+        sessionSet(kind) === undefined ||
+        !(error instanceof PdppError) ||
+        error.code !== "invalid_cursor"
+      )
+        throw error;
+      const [version, who, ...rest] = context;
+      const setInBinding = [
+        version,
+        [...(who as unknown[]), [...new Set(instanceIds)].sort()],
+        ...rest,
+      ];
+      return seal.open(kind, setInBinding, token);
+    }
+    return withoutSet(kind, opened);
+  };
   const query = {
     ...requested,
     // `beginning` is not a token: it is bound only when used (spec-core §4).
@@ -694,17 +722,11 @@ export async function listPdppRecords(
       requested.changesSince === undefined ||
       requested.changesSince === "beginning"
         ? requested.changesSince
-        : withoutSet(
-            "sync",
-            await seal.open("sync", binding, requested.changesSince),
-          ),
+        : await openToken("sync", binding, requested.changesSince),
     cursor:
       requested.cursor === undefined
         ? undefined
-        : withoutSet(
-            "page",
-            await seal.open("page", pageBinding, requested.cursor),
-          ),
+        : await openToken("page", pageBinding, requested.cursor),
   };
   const sealBody = async (body: Record<string, unknown>) => ({
     ...body,
