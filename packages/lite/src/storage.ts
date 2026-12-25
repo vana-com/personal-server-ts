@@ -674,10 +674,9 @@ export async function createPersistentPsLiteStorage(
     return {
       ...source,
       readyBlockManifests: Array.from(readyBlockManifests),
-      envelopes:
-        fileStore.kind === "indexeddb"
-          ? Array.from(fallbackEnvelopes.values())
-          : [],
+      // Also with a file store: files saved before the browser had one stay
+      // here, and nowhere else, until they are rewritten or deleted.
+      envelopes: Array.from(fallbackEnvelopes.values()),
       blockManifests: Array.from(fallbackBlockManifests.entries()).map(
         ([path, manifest]) => ({ path, manifest }),
       ),

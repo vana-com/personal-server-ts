@@ -132,6 +132,13 @@ export interface PublishOptions {
    */
   deletionAcknowledgedAtIngest?: boolean;
   /**
+   * Whether unregistered bytes with this content hash, found in the version
+   * slot, are an earlier version the caller itself holds and still means to
+   * supersede. Registering those is the registration their own upload lost, so
+   * it needs no fence. Absent: only the caller's own content is resumed.
+   */
+  ownsEarlierVersion?(dataHash: `0x${string}`): Promise<boolean>;
+  /**
    * Passed into every remote request (storage, registry, fenced port) and
    * checked before each remote effect. Once aborted, the request in flight is
    * cancelled and publication stops instead of continuing after the caller
@@ -150,6 +157,11 @@ export function publicationMetadataHash(
   return keccak256(
     stringToHex(JSON.stringify({ scope, collectedAt, sizeBytes })),
   );
+}
+
+/** The registry `dataHash` of an envelope, lower case. */
+export function envelopeDataHash(envelope: DataFileEnvelope): `0x${string}` {
+  return keccak256(new TextEncoder().encode(JSON.stringify(envelope)));
 }
 
 /** Full-envelope preparation and verification for the shared publication owner. */
@@ -435,9 +447,13 @@ export async function publishPreparedVersion(
       if (!(error instanceof StoredBlobConflictError)) throw error;
       value = await readCandidate(version);
       // Unfenced, resume only our own content: registering it is the same
-      // registration a fresh upload would make. A foreign occupant needs
-      // adopt-then-supersede, which needs the fence.
-      if (!sameHash(value.dataHash, wantedHash))
+      // registration a fresh upload would make, or an earlier version of the
+      // caller's. A foreign occupant needs adopt-then-supersede, which needs
+      // the fence.
+      if (
+        !sameHash(value.dataHash, wantedHash) &&
+        !(await options.ownsEarlierVersion?.(value.dataHash))
+      )
         requireFence("resuming an occupied unregistered version");
     }
     try {
