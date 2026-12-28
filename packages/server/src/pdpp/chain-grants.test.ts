@@ -548,7 +548,7 @@ class FakeGateway {
               gateway: {
                 entryListed: s.scopes.includes(entry),
                 slotRevoked: s.revokedAt !== null,
-                slotExpired: false,
+                slotExpired: this.view().expired,
               },
               onChain: {
                 entryPresent: !!this.chain?.scopes.includes(entry),
@@ -964,6 +964,17 @@ describe("design 2 issuance: every grant gets a chain registration", () => {
 });
 
 describe("design 2 reads are chain-enforced (Vana-6.1)", () => {
+  it("classifies a listed grant on an expired slot as expired", async () => {
+    const grantId = await approvedGrantId();
+    gateway.settle();
+    gateway.slot!.expiresAtSeconds = "1";
+    expect(await read(grantId)).toMatchObject({
+      ok: false,
+      retryable: false,
+      code: "grant_expired",
+    });
+  });
+
   it("denies a grant with no registration, definitively", async () => {
     expect(await read("grt_unknown")).toEqual({
       ok: false,

@@ -1554,12 +1554,16 @@ export function design2ChainEnforcement(options: {
             options.deployment.contractAddress.toLowerCase(),
       );
       if (!binding) return deny("Chain binding does not match this grant");
-      const atGateway =
-        binding.gateway.entryListed &&
-        !binding.gateway.slotRevoked &&
-        !binding.gateway.slotExpired &&
-        !binding.pdppExpired;
-      if (!atGateway) return deny("Grant is revoked or expired at the gateway");
+      if (!binding.gateway.entryListed || binding.gateway.slotRevoked)
+        return deny("Grant is revoked or expired at the gateway");
+      if (binding.gateway.slotExpired || binding.pdppExpired) {
+        return {
+          ok: false,
+          retryable: false,
+          reason: "Grant has expired",
+          code: "grant_expired",
+        };
+      }
       if (!binding.onChain.entryPresent || !binding.onChain.slotActive)
         // Listed at the gateway but not yet on chain: the registration is
         // still settling. Not knowing yet is not permission.
