@@ -63,6 +63,8 @@ export interface ChangesSinceCursorPayload extends IntegrityBinding {
   epoch?: string;
   /** The session horizon every page of this session is anchored to. */
   horizon: string;
+  /** The change at `horizon`, or null. Absent on tokens of earlier versions. */
+  horizonChange?: string | null;
   /** The previous session's horizon, or null for a first-ever sync. */
   sinceHorizon: string | null;
   /** Pagination offset within the horizon-anchored result set. */
