@@ -6,6 +6,7 @@ import type {
   OAuthClientInformationMixed,
   OAuthTokens,
 } from "@modelcontextprotocol/sdk/shared/auth.js";
+import { buildWeb3SignedHeader } from "@opendatalabs/vana-sdk/node";
 import type { privateKeyToAccount } from "viem/accounts";
 import { expect } from "vitest";
 import {
@@ -27,6 +28,26 @@ export const settings = {
   minimumEra: 1,
   spare: 2,
 };
+
+/** The header an owner signs for one management request. */
+export async function ownerHeader(
+  owner: ReturnType<typeof privateKeyToAccount>,
+  url: string,
+  method: string,
+  body?: string,
+) {
+  const { origin: aud, pathname: uri } = new URL(url);
+  const iat = Math.floor(Date.now() / 1000);
+  return buildWeb3SignedHeader({
+    signMessage: (message) => owner.signMessage({ message }),
+    aud,
+    method,
+    uri,
+    iat,
+    exp: iat + 60,
+    body: body ? new TextEncoder().encode(body) : undefined,
+  });
+}
 
 export async function signIn(
   fetchFn: typeof fetch,
@@ -95,13 +116,19 @@ export async function signIn(
     gateway.grants.set(grant.id, grant);
     grants.push({ grantId: grant.id, scopes: [scope] });
   }
+  const body = JSON.stringify({
+    owner: owner.address,
+    chainId: gatewayConfig.chainId,
+    grants,
+  });
+  // No grant names the owner, so an approval without one is signed.
+  const authorization = scopes.length
+    ? undefined
+    : await ownerHeader(owner, path + "/approve", "POST", body);
   const approved = await fetchFn(path + "/approve", {
     method: "POST",
-    body: JSON.stringify({
-      owner: owner.address,
-      chainId: gatewayConfig.chainId,
-      grants,
-    }),
+    body,
+    ...(authorization ? { headers: { authorization } } : {}),
   });
   expect(approved.status).toBe(200);
   const code = new URL((await approved.json()).redirectTo).searchParams.get(

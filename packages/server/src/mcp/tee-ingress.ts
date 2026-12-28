@@ -151,6 +151,9 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
   const app = new Hono();
   const store: IngressStore =
     deps.transactions ?? durableIngressStore(deps.state);
+  // Connecting with nothing shared yet needs a host that tells "none" from
+  // "ended", which only the current-grant check does.
+  const canShareNothing = !!(deps.transactions && deps.verifyCurrentGrants);
   // Transactions are safe against each other; only the one-writer state needs
   // its multi-step updates put one after another.
   const exclusive = <T>(operation: () => Promise<T>): Promise<T> =>
@@ -228,7 +231,8 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
       try {
         if (deps.transactions && deps.verifyCurrentGrants) {
           const live = await deps.verifyCurrentGrants(connection, binding);
-          if (!live.length) return c.json({ error: "Access ended" }, 403);
+          if (connection.grants.length && !live.length)
+            return c.json({ error: "Access ended" }, 403);
           checked = { live, revision: connection.revision ?? 0 };
           const ended = new Set(
             connection.grants
@@ -340,10 +344,21 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
       ?.connection;
     if (!connection) return c.json({ error: "Connection not found" }, 404);
     await deps.registerGrantee(connection, record.redirectUri);
-    return c.json(toMcpOAuthAuthorizationView(record));
+    return c.json({
+      ...toMcpOAuthAuthorizationView(record),
+      ...(canShareNothing
+        ? { capabilities: { approveWithoutGrants: true } }
+        : {}),
+    });
   });
   app.post("/v1/mcp/oauth/authorizations/:id/approve", (c) =>
     exclusive(async () => {
+      // A grant proves its owner. An approval without one needs a signature.
+      const signer =
+        canShareNothing && c.req.header("authorization")
+          ? await authorizeOwner(c, deps.origin)
+          : undefined;
+      if (signer instanceof Response) return signer;
       let body: {
         owner?: string;
         chainId?: number;
@@ -359,7 +374,7 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
         !isAddress(body.owner) ||
         !Number.isSafeInteger(body.chainId) ||
         !Array.isArray(body.grants) ||
-        body.grants.length === 0 ||
+        (body.grants.length === 0 && !signer) ||
         body.grants.some(
           (grant) =>
             !grant ||
@@ -371,6 +386,8 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
       ) {
         return c.json({ error: "Owner, chain and grants required" }, 400);
       }
+      if (signer && !isSameOwner(signer, body.owner))
+        return c.json({ error: "Not this owner's approval" }, 403);
       const authorization = await store.getAuthorization(c.req.param("id"));
       if (
         !authorization ||
@@ -443,7 +460,7 @@ export function createTeeMcpIngress(deps: TeeMcpIngressDeps): Hono {
           live: await deps.verifyCurrentGrants(connection, binding),
           revision: connection.revision ?? 0,
         };
-        if (!checked.live.length)
+        if (connection.grants.length && !checked.live.length)
           throw new McpGrantRejectedError("Access ended");
       } else await deps.verifyGrants(connection, binding, connection.grants);
     } catch (err) {
