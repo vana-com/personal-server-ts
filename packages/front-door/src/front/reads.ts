@@ -168,10 +168,13 @@ export function createReads(options: {
     }
     if (identity === null || (grants.dead.length > 0 && !grants.live.length)) {
       await revoke(connection.id, connection.revision ?? 0);
+      // An empty answer means "ended" only for a connection that held grants.
+      if (!connection.grants.length) throw new Revoked();
       return [];
     }
     const live = withoutUnapprovedScopes(grants.live, connection);
-    if (!live.length) throw new GatewayUnavailable();
+    if (connection.grants.length && !live.length)
+      throw new GatewayUnavailable();
     if (!read || !identity) return live;
     read.checked = { person: identity, grants: { ...grants, live } };
     read.schedule();

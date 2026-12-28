@@ -124,6 +124,18 @@ export function revokedScopesAnswer(
   );
 }
 
+/**
+ * What is left once `scopeRefusal` and a scope request have been answered, for
+ * a connection that shares nothing. A sandbox never gets one without grants.
+ */
+export function nothingSharedAnswer(message: unknown): Response {
+  if (!callsIn(message).length) return new Response(null, { status: 202 });
+  return failure(
+    message,
+    "Nothing is shared with this client yet. Use request_scope_access to ask for data.",
+  );
+}
+
 // Use the sandbox's own handlers for denials, including the per-scope
 // errors in an empty search. No storage or signing client exists here.
 function noRead(): never {
@@ -157,7 +169,9 @@ export async function scopeRefusal(
   if (
     !tool ||
     tool.name === "request_scope_access" ||
-    !("scope" in tool.inputSchema || "scopes" in tool.inputSchema)
+    // With nothing shared, the lists are empty and need no sandbox either.
+    (connection.grants.length &&
+      !("scope" in tool.inputSchema || "scopes" in tool.inputSchema))
   )
     return;
   const granted = { ...connection, grants: live };

@@ -35,7 +35,12 @@ import { openState, trustedKeeper } from "./startup.js";
 import type { openDynamo } from "../state/dynamo.js";
 import { createDailyLimit } from "../state/limits.js";
 import { createActivity } from "../state/activity.js";
-import { failure, parseError, scopeRefusal } from "./mcp-answers.js";
+import {
+  failure,
+  nothingSharedAnswer,
+  parseError,
+  scopeRefusal,
+} from "./mcp-answers.js";
 import { PersonRequestTooLarge } from "./person-link.js";
 import { createSharedLimiter } from "./shared-limits.js";
 import {
@@ -410,6 +415,10 @@ export async function createFrontDoor(
           count: null,
         });
         return Response.json({ jsonrpc: "2.0", id: message.id, result });
+      }
+      if (!connection.grants.length) {
+        await read.refund?.();
+        return nothingSharedAnswer(message);
       }
       for (let attempt = 0; ; attempt++) {
         try {
