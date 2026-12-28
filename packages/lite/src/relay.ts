@@ -8,6 +8,7 @@ import {
 } from "./bridge.js";
 import { createRustlsPsLiteRelayTlsFactory } from "./relay-tls.js";
 import type { PsLiteRelayTlsIdentityStore } from "./relay-tls.js";
+import { relayOwnershipProofMessage } from "./relay-ownership.js";
 import type { PsLiteRuntime } from "./runtime.js";
 
 const DATA_FRAME_TYPE = 1;
@@ -28,6 +29,11 @@ export interface PsLiteRelayClientOptions {
   tls?: PsLiteRelayTlsFactory | false;
   /** Host-owned cache for the issued relay certificate identity. */
   tlsIdentityStore?: PsLiteRelayTlsIdentityStore;
+  /**
+   * This server's key. Signs the relay's challenge, which it sends for a
+   * key-bound `sessionId`. Without it such a session is refused.
+   */
+  proofSigner?: { signMessage(message: string): Promise<string> };
   logger?: (line: string) => void;
   onStatus?: (
     status: PsLiteRelayStatus,
@@ -301,6 +307,7 @@ interface ControlMessage {
   streamId?: number;
   streamRef?: unknown;
   issueToken?: string;
+  nonce?: unknown;
   reason?: string;
 }
 
@@ -389,6 +396,7 @@ export function startPsLiteRelayClient(
   // Every stream and callback belongs to one socket, never its replacement.
   let socket: PsLiteRelayWebSocket;
   let reconnectAttempts = 0;
+  let attemptsBeforeOpen = 0;
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   // Liveness is evidence-based (BUI-665): ANY frame from the relay — data,
@@ -815,8 +823,32 @@ export function startPsLiteRelayClient(
     }
   };
 
+  const answerChallenge = async (nonce: unknown) => {
+    const challenged = socket;
+    // Open but not accepted yet. If the relay refuses, keep backing off.
+    reconnectAttempts = attemptsBeforeOpen;
+    const message = relayOwnershipProofMessage(
+      new URL(publicOrigin).host,
+      nonce,
+    );
+    if (!options.proofSigner || message === null) {
+      log("relay challenge cannot be answered");
+      return;
+    }
+    const signature = await options.proofSigner.signMessage(message);
+    sendText({ type: "session.proof", signature }, challenged);
+  };
+
   const handleControl = (message: ControlMessage) => {
+    if (message.type === "session.challenge") {
+      void answerChallenge(message.nonce).catch((error: unknown) => {
+        log(error instanceof Error ? error.message : String(error));
+      });
+      return;
+    }
+
     if (message.type === "session.ready") {
+      reconnectAttempts = 0;
       issueToken = message.issueToken;
       emitStatus("connected");
       if (tls && tls.prepare) {
@@ -977,6 +1009,7 @@ export function startPsLiteRelayClient(
 
     socket.onopen = () => {
       if (!acceptsFrames()) return;
+      attemptsBeforeOpen = reconnectAttempts;
       reconnectAttempts = 0;
       startHeartbeat();
       emitStatus("connected");

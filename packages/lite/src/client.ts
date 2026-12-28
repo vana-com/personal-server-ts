@@ -59,9 +59,15 @@ import {
   type PsLiteRelayClientOptions,
   type PsLiteRelayStatus,
 } from "./relay.js";
+import {
+  isKeyBoundRelaySessionId,
+  keyBoundRelaySessionId,
+} from "./relay-ownership.js";
+import { resolvePsLiteKeyring } from "./owner-keyring.js";
 import type { PsLiteRuntime } from "./runtime.js";
 import {
   createIndexedDbPsLiteStateStore,
+  loadOrCreatePsLiteServerIdentity,
   loadPsLiteRelayState,
   savePsLiteRelayState,
   type PsLiteRelayState,
@@ -74,9 +80,17 @@ const DEFAULT_LITE_ORIGIN = "https://ps-lite.local";
 const SCOPE_UPLOAD_BATCH_BYTES = 1024 * 1024;
 export interface StartPersonalServerLiteRelayOptions extends Omit<
   PsLiteRelayClientOptions,
-  "runtime" | "onStatus" | "sessionId"
+  "runtime" | "onStatus" | "sessionId" | "proofSigner"
 > {
   sessionId?: string;
+  /**
+   * Give a store with no relay session yet an id derived from its server key,
+   * which a relay can check. Off by default: the id is `k1` + 40 hex where it
+   * used to be 24 hex, and a host must accept that shape first. A saved or
+   * given `sessionId` is kept, because the Gateway does not change a registered
+   * URL. Built runtimes only.
+   */
+  keyBoundSession?: boolean;
   onStatus?: PsLiteRelayClientOptions["onStatus"];
 }
 
@@ -196,6 +210,9 @@ export async function startPersonalServer(
   }
   const localOrigin = options.localOrigin ?? DEFAULT_LITE_ORIGIN;
   const relayOptions = options.relay || undefined;
+  if (relayOptions?.keyBoundSession && options.runtime) {
+    throw new Error("Key-bound relay sessions require a built runtime");
+  }
   const relayStateStore = relayOptions
     ? (options.relayStateStore ??
       options.persistence?.state ??
@@ -214,8 +231,11 @@ export async function startPersonalServer(
         ...relayOptions,
         sessionId:
           relayOptions.sessionId ??
-          savedRelaySessionId(savedRelayState, relayOptions) ??
-          randomSessionId(),
+          (await relaySessionId(
+            savedRelaySessionId(savedRelayState, relayOptions),
+            options,
+            relayOptions,
+          )),
       }
     : undefined;
   const initialPublicUrl = resolvedRelayOptions
@@ -296,6 +316,7 @@ export async function startPersonalServer(
     publicUrl = initialPublicUrl;
     relayClient = startPsLiteRelayClient({
       ...resolvedRelayOptions,
+      proofSigner: runtimeBundle?.identity.account,
       runtime,
       origin: runtimeOrigin,
       tlsIdentityStore:
@@ -887,6 +908,31 @@ function savedRelaySessionId(
     return null;
   }
   return state.sessionId;
+}
+
+/** The session of a store whose host names none: the saved one, or a new one. */
+async function relaySessionId(
+  saved: string | null,
+  options: StartPersonalServerLiteOptions,
+  relayOptions: StartPersonalServerLiteRelayOptions,
+): Promise<string> {
+  const savedIsBound = saved !== null && isKeyBoundRelaySessionId(saved);
+  if (saved !== null && (!savedIsBound || options.runtime)) return saved;
+  if (!savedIsBound && !relayOptions.keyBoundSession) return randomSessionId();
+  const identity = await loadOrCreatePsLiteServerIdentity({
+    store:
+      options.persistence?.state ??
+      createIndexedDbPsLiteStateStore({
+        dbName: options.dbName ?? "personal-server-lite",
+        storeName: options.stateStoreName ?? "state",
+      }),
+    keyring: resolvePsLiteKeyring(options).keyring,
+  });
+  const own = await keyBoundRelaySessionId(identity.account.address);
+  // A session bound to a key this store no longer holds can never open again.
+  return saved === own || relayOptions.keyBoundSession
+    ? own
+    : randomSessionId();
 }
 
 function randomSessionId(): string {
