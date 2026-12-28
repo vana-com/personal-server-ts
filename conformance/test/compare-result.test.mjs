@@ -100,11 +100,12 @@ test("a finished shard must match the plan; staging omits private files and tran
   const run = { format: "pdpp-run/1", status: "complete", executor: "suite", exit: 1, select: ["family:a"], cleanup: { ok: true, privateLog: "not for upload" }, suite };
   put("run.json", run);
   put("records.json", { format: "pdpp-run-records/1" });
-  put("executor/assessment.json", { ...assessment(row("a", "fail")), suite, source: "https://synthetic-fixture.trycloudflare.com/ready" });
+  put("executor/assessment.json", { ...assessment(row("a", "fail")), suite, source: "https://synthetic-fixture.trycloudflare.com/ready", nested: "https://synthetic-fixture.z1.trycloudflare.com/ready" });
   put("executor/private.json", { privateLog: "not for upload" });
   stagePart(source, target, plan);
   assert.equal(JSON.parse(readFileSync(join(target, "run.json"))).cleanup.privateLog, undefined);
   assert.equal(JSON.parse(readFileSync(join(target, "executor", "assessment.json"))).source, "[temporary document host withheld]");
+  assert.equal(JSON.parse(readFileSync(join(target, "executor", "assessment.json"))).nested, "[temporary document host withheld]");
   assert.throws(() => readFileSync(join(target, "executor", "private.json")), /ENOENT/u);
   put("run.json", { ...run, status: "interrupted" });
   assert.throws(() => stagePart(source, target, plan), /complete receipt/u);
