@@ -22,6 +22,7 @@
 
 import type { ServerAccount } from "../keys/server-account.js";
 import type { DataStoragePort } from "../ports/index.js";
+import type { ReadDeletionEntry } from "../api/index.js";
 import { ProtocolError } from "../errors/catalog.js";
 import {
   hashWriteSessionToken,
@@ -32,7 +33,7 @@ import { signMcpGranteeRequest } from "./grantee.js";
 
 /** The current stored record of a scope, as the write's starting point. */
 export interface McpScopeWriteCurrent {
-  /** The envelope `data` of the latest version; null when there is none. */
+  /** The latest version's envelope `data`; null when none, or deleted. */
   data: Record<string, unknown> | null;
 }
 
@@ -74,6 +75,11 @@ export interface CreateMcpDataWriteClientOptions {
   granteeAccount: ServerAccount;
   /** Reads the latest stored record each read-modify-write starts from. */
   storage: Pick<DataStoragePort, "findEntry" | "readEnvelope">;
+  /**
+   * Whether the owner deleted this stored version. A write then starts from
+   * nothing, so it cannot bring the deleted record back.
+   */
+  isDeleted?(scope: string, entry: ReadDeletionEntry): Promise<boolean>;
   /** The store the data route redeems write sessions from. */
   sessionStore: WriteSessionStore;
   /** Sends a request to the mounted data route (`POST {basePath}/:scope`). */
@@ -135,11 +141,13 @@ export function createMcpDataWriteClient(
   }> {
     const entry = storage.findEntry({ scope });
     if (!entry) return { current: { data: null } };
+    // The write still replaces the deleted version, so it names it.
+    const version = entry.casRevision ?? entry.version;
+    if (await options.isDeleted?.(scope, entry)) {
+      return { current: { data: null }, version };
+    }
     const envelope = await storage.readEnvelope(scope, entry.collectedAt);
-    return {
-      current: { data: withoutStampedKeys(envelope.data) },
-      version: entry.casRevision ?? entry.version,
-    };
+    return { current: { data: withoutStampedKeys(envelope.data) }, version };
   }
 
   async function writeOnce(params: {

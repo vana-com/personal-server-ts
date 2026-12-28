@@ -3507,7 +3507,10 @@ describe("MCP notShared owner listing deps (route level)", () => {
     const manifest = await call("list_scope_blocks", {
       scope: "instagram.profile",
     });
-    expect(manifest.blocks ?? []).toEqual([]);
+    expect(JSON.stringify(manifest)).toContain("DATA_DELETED");
+    const file = await call("get_scope_file", { scope: "instagram.profile" });
+    expect(JSON.stringify(file)).toContain("DATA_DELETED");
+    expect(JSON.stringify(file)).not.toContain("mcp_user");
     const found = await call("search_personal_context", { query: "mcp_user" });
     const hits = JSON.stringify(found.results ?? found.hits ?? found);
     expect(hits).toContain("instagram.likes");

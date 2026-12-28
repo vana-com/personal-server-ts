@@ -1470,6 +1470,97 @@ describe("mcp/read-client deletion gate", () => {
       },
     );
 
+    it.each(["whole", "paged"])(
+      "strips stamped keys when another key holds a line break (%s)",
+      async (mode) => {
+        const data = {
+          $writtenBy: { builder: "0xbeef", grantId: "g-w" },
+          "a\u2028": 1,
+          z: "z".repeat(60_000),
+        };
+        const built = buildDataBlocks({
+          scope: "spine.health.summary",
+          collectedAt: "2026-06-05T00:00:00Z",
+          content: {
+            version: "1.0",
+            scope: "spine.health.summary",
+            collectedAt: "2026-06-05T00:00:00Z",
+            data,
+          },
+        });
+        const { client } = makeClient(
+          { grantId: "grant-1", builder: "0x2222" },
+          {
+            data,
+            readScopeBlocks: (_scope, _at, options) =>
+              readBuiltScopeBlocks(built, options),
+          },
+        );
+        let served = "";
+        let cursor: string | undefined;
+        do {
+          const page = await client.readScopeBlocks({
+            scope: "spine.health.summary",
+            grantId: "grant-1",
+            maxBytes: mode === "whole" ? 1_000_000 : 5_000,
+            cursor,
+          });
+          served += JSON.stringify(page.blocks);
+          cursor = page.nextCursor;
+        } while (cursor);
+        expect(built.blocks.some((b) => b.path.includes("$writtenBy"))).toBe(
+          true,
+        );
+        expect(served).not.toMatch(/writtenBy|0xbeef/);
+      },
+    );
+
+    it("redacts a paged block that storage can page but not look up by id", async () => {
+      const data = {
+        $writtenBy: { builder: "0xbeef", grantId: "g-w" },
+        note: "hello",
+      };
+      const built = buildDataBlocks({
+        scope: "spine.health.summary",
+        collectedAt: "2026-06-05T00:00:00Z",
+        content: {
+          version: "1.0",
+          scope: "spine.health.summary",
+          collectedAt: "2026-06-05T00:00:00Z",
+          data,
+        },
+      });
+      const { client } = makeClient(
+        { grantId: "grant-1", builder: "0x2222" },
+        {
+          data,
+          readScopeBlocks: async (_scope, _at, options) => {
+            const page = await readBuiltScopeBlocks(built, options);
+            return options.blockIds ? { ...page, blocks: [] } : page;
+          },
+        },
+      );
+      let text = "";
+      let cursor: string | undefined;
+      do {
+        const page = await client.readScopeBlocks({
+          scope: "spine.health.summary",
+          grantId: "grant-1",
+          maxBytes: 7,
+          cursor,
+        });
+        for (const block of page.blocks) {
+          text +=
+            typeof block.value === "string"
+              ? block.value
+              : JSON.stringify(block.value);
+        }
+        cursor = page.nextCursor;
+      } while (cursor);
+      expect(text.endsWith('{"note":"hello"}')).toBe(true);
+      expect(text).not.toMatch(/writtenBy|0xbeef/);
+    });
+
     it("keeps an unstamped record's lineage field on a grantee block read", async () => {
       // No `$lineage` evidence in the served blocks, so the decision comes
       // from the stored envelope — which is unstamped.

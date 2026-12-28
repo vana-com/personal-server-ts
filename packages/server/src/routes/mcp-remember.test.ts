@@ -37,6 +37,10 @@ import {
   createInMemoryWriteSessionStore,
   verifyStoredWriterAttribution,
 } from "@opendatalabs/personal-server-ts-core/write";
+import {
+  createScopeDeletionTracker,
+  type ScopeDeletionTracker,
+} from "@opendatalabs/personal-server-ts-core/sync";
 import { initializeDatabase } from "../storage/index-schema.js";
 import { createIndexManager } from "../storage/index-manager.js";
 import { dataRoutes } from "./data.js";
@@ -120,7 +124,10 @@ describe("MCP remember tool", () => {
     await rm(dataDir, { recursive: true, force: true });
   });
 
-  async function setup(scopes: string[]) {
+  async function setup(
+    scopes: string[],
+    scopeDeletions?: ScopeDeletionTracker,
+  ) {
     const created = await createMcpConnection(
       { displayName: "Claude" },
       { store, publicOrigin: SERVER_ORIGIN },
@@ -150,6 +157,7 @@ describe("MCP remember tool", () => {
         legacyWriteSeal: fixedLegacyWriteSeal("unswitched"),
         indexManager,
         hierarchyOptions,
+        scopeDeletions,
         logger,
         serverOrigin: SERVER_ORIGIN,
         serverOwner: ownerWallet.address,
@@ -171,6 +179,7 @@ describe("MCP remember tool", () => {
         connectionStore: store,
         indexManager,
         hierarchyOptions,
+        scopeDeletions,
         mcpWrites: {
           sessionStore: writeSessionStore,
           dispatch: async (request) => root.fetch(request),
@@ -341,6 +350,43 @@ describe("MCP remember tool", () => {
     });
 
     expect(second.payload.id).toBe(first.payload.id);
+  });
+
+  it("starts afresh after the owner deleted the scope", async () => {
+    const tracker = createScopeDeletionTracker({
+      serverOwner: ownerWallet.address,
+    });
+    const t = await setup([`write:${MEMORY_SCOPE}`, MEMORY_SCOPE], tracker);
+    await t.callTool("remember", {
+      scope: MEMORY_SCOPE,
+      text: "A memory the owner deleted.",
+      key: "old",
+    });
+    tracker.markDeleted(MEMORY_SCOPE, {
+      deletedAt: "2099-01-01T00:00:00.000Z",
+      version: "4",
+    });
+
+    const forgotten = await t.callTool("forget", {
+      scope: MEMORY_SCOPE,
+      key: "old",
+    });
+    expect(forgotten.payload).toMatchObject({ error: "not_found" });
+    expect((await t.ownerRead(MEMORY_SCOPE)).status).toBe(410);
+
+    const saved = await t.callTool("remember", {
+      scope: MEMORY_SCOPE,
+      text: "A new memory.",
+    });
+    expect(saved.payload).toMatchObject({ saved: true, memoryCount: 1 });
+    const again = await t.callTool("remember", {
+      scope: MEMORY_SCOPE,
+      text: "Another new memory.",
+    });
+    expect(again.payload).toMatchObject({ saved: true, memoryCount: 2 });
+    const stored = await (await t.ownerRead(MEMORY_SCOPE)).text();
+    expect(stored).toContain("A new memory.");
+    expect(stored).not.toContain("A memory the owner deleted.");
   });
 
   it("does not save the same memory twice", async () => {

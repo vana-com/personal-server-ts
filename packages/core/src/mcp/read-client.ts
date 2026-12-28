@@ -88,8 +88,9 @@ function pathUnder(path: string, prefix: string): boolean {
   );
 }
 
+// Record keys can hold line breaks, so every label pattern needs the `s` flag.
 function groupLabelSegments(path: string): string[] {
-  const match = /^\$\.data(?:\.metadata)?\.\{(.+):(.+)\}$/.exec(path);
+  const match = /^\$\.data(?:\.metadata)?\.\{(.+):(.+)\}$/s.exec(path);
   return match ? [match[1]!, match[2]!] : [];
 }
 
@@ -231,7 +232,7 @@ function isRedactedKeyName(
  * the key's existence is served.
  */
 function sanitizeGroupLabel(path: string, ctx: BlockRedactionContext): string {
-  const match = /^(\$\.data(?:\.metadata)?)\.\{(.+):(.+)\}$/.exec(path);
+  const match = /^(\$\.data(?:\.metadata)?)\.\{(.+):(.+)\}$/s.exec(path);
   if (!match) return path;
   const parent = match[1] === "$.data" ? "data" : "metadata";
   const first = isRedactedKeyName(parent, match[2]!, ctx) ? "…" : match[2]!;
@@ -273,10 +274,13 @@ function redactBlockValue(
   ctx: BlockRedactionContext,
 ): unknown {
   if (!isPlainObject(value)) return value;
-  if (path === "$.data" || /^\$\.data\.\{.*\}$/.test(path)) {
+  if (path === "$.data" || /^\$\.data\.\{.*\}$/s.test(path)) {
     return stripDataLevelKeys(value, ctx);
   }
-  if (path === "$.data.metadata" || /^\$\.data\.metadata\.\{.*\}$/.test(path)) {
+  if (
+    path === "$.data.metadata" ||
+    /^\$\.data\.metadata\.\{.*\}$/s.test(path)
+  ) {
     if (!ctx.dropMetadataLineage) return value;
     const { lineage: _metadataLineage, ...rest } = value;
     return rest;
@@ -320,7 +324,41 @@ function redactBlockPayloadsForGrantee<
 const BYTE_SLICE_SUFFIX = /\[bytes (\d+):(\d+)\]$/;
 
 /** The blocks `redactBlockValue` and `sanitizeGroupLabel` can change. */
-const CONTAINER_BLOCK_PATH = /^\$(?:\.data(?:\.metadata)?(?:\.\{.*\})?)?$/;
+const CONTAINER_BLOCK_PATH = /^\$(?:\.data(?:\.metadata)?(?:\.\{.*\})?)?$/s;
+
+/**
+ * One block, whole. Storage may page a record whose blocks it never saved, by
+ * building them from the envelope; such a block cannot be looked up by id, so
+ * it is built the same way here.
+ */
+async function loadWholeBlock(
+  storage: Pick<
+    PersonalServerDataApiDeps["storage"],
+    "readEnvelope" | "readScopeBlocks"
+  >,
+  scope: string,
+  collectedAt: string,
+  blockId: string,
+): Promise<DataScopeBlock> {
+  const stored = await storage.readScopeBlocks?.(scope, collectedAt, {
+    blockIds: [blockId],
+    maxBytes: Number.MAX_SAFE_INTEGER,
+  });
+  const byId = (block: DataScopeBlock) => block.id === blockId;
+  const found =
+    stored?.blocks.find(byId) ??
+    (
+      await buildDataBlocksAsync({
+        scope,
+        collectedAt,
+        content: await storage.readEnvelope(scope, collectedAt),
+      })
+    ).blocks.find(byId);
+  if (!found) {
+    throw new Error(`Block "${blockId}" could not be loaded to redact it`);
+  }
+  return found;
+}
 
 /**
  * Redact one page of stored blocks. A container block too large for the page
@@ -348,16 +386,8 @@ async function redactServedBlocksForGrantee(
       blocks.push(block);
       continue;
     }
-    const whole = await storage.readScopeBlocks?.(scope, collectedAt, {
-      blockIds: [block.id],
-      maxBytes: Number.MAX_SAFE_INTEGER,
-    });
-    const found = whole?.blocks.find((candidate) => candidate.id === block.id);
-    if (!found) {
-      throw new Error(`Block "${block.id}" could not be loaded to redact it`);
-    }
     slices.set(block.id, { start: Number(slice[1]), end: Number(slice[2]) });
-    blocks.push(found);
+    blocks.push(await loadWholeBlock(storage, scope, collectedAt, block.id));
   }
   const redacted = redactBlockPayloadsForGrantee(
     blocks,

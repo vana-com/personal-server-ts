@@ -99,6 +99,7 @@ import {
   type McpScopeRequestApprovalUrlHook,
 } from "@opendatalabs/personal-server-ts-core/mcp";
 import {
+  resolveReadDeletion,
   type OwnedAccountStorageMode,
   type PersonalServerDataApiDeps,
   type PersonalServerApiAuthPort,
@@ -523,6 +524,8 @@ function buildWriteClient(
     serverOrigin: resolveOrigin(deps.serverOrigin),
     granteeAccount,
     storage: dataApiDeps.storage,
+    isDeleted: async (scope, entry) =>
+      (await resolveReadDeletion(dataApiDeps, scope, entry)) !== null,
     sessionStore: deps.mcpWrites.sessionStore,
     dispatch: deps.mcpWrites.dispatch,
     authorize: async ({ scope, grantId }) => {
