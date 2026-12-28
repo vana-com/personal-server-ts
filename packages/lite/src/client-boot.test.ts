@@ -4,6 +4,11 @@ import type * as Relay from "./relay.js";
 import { startPsLiteRelayClient } from "./relay.js";
 import { startPersonalServer } from "./client.js";
 import { createKeyring } from "@opendatalabs/vana-sdk/browser";
+import { keyBoundRelaySessionId } from "./relay-ownership.js";
+import {
+  createIndexedDbPsLiteStateStore,
+  savePsLiteRelayState,
+} from "./state.js";
 
 vi.mock("./relay.js", async (original) => ({
   ...(await original<typeof Relay>()),
@@ -90,4 +95,49 @@ it("refuses a DRK-only keyring without ownerAddress", async () => {
       relay: false,
     }),
   ).rejects.toThrow("ownerAddress is required");
+});
+
+it("binds a new store's relay session to its server key when the host asks", async () => {
+  const boot = async (dbName: string, keyBoundSession?: boolean) => {
+    vi.mocked(startPsLiteRelayClient).mockClear();
+    const ps = await startPersonalServer({
+      ownerSignature: signature,
+      dbName,
+      configDefaults: { sync: { enabled: false } },
+      gateway: { getServer: vi.fn(async () => null) } as never,
+      relay: { publicSuffix: "relay.example", keyBoundSession },
+    });
+    const info = await ps.localInfo();
+    await ps.stop();
+    const relay = vi.mocked(startPsLiteRelayClient).mock.calls[0][0];
+    return { address: info.server!.address, relay, urls: info.urls };
+  };
+  const save = (dbName: string, sessionId: string) =>
+    savePsLiteRelayState(createIndexedDbPsLiteStateStore({ dbName }), {
+      sessionId,
+      publicSuffix: "relay.example",
+    });
+
+  // Off by default.
+  const plain = await boot(crypto.randomUUID());
+  expect(plain.relay.sessionId).toMatch(/^[0-9a-f]{24}$/);
+
+  const dbName = crypto.randomUUID();
+  const bound = await boot(dbName, true);
+  const own = await keyBoundRelaySessionId(bound.address);
+  expect(bound.relay.sessionId).toBe(own);
+  expect(bound.relay.proofSigner).toMatchObject({ address: bound.address });
+  expect(bound.urls.public).toBe(`https://${own}.relay.example`);
+
+  // A saved one is kept, also after the host turns the option off.
+  await save(dbName, own);
+  expect((await boot(dbName)).relay.sessionId).toBe(own);
+  // One bound to a key this store does not hold could never open.
+  await save(dbName, `k1${"0".repeat(40)}`);
+  expect((await boot(dbName, true)).relay.sessionId).toBe(own);
+  // A random one stays: the Gateway does not change a registered URL.
+  await save(dbName, "0123456789abcdef01234567");
+  expect((await boot(dbName, true)).relay.sessionId).toBe(
+    "0123456789abcdef01234567",
+  );
 });

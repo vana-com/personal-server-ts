@@ -190,6 +190,8 @@ export {
   type PsLiteRelayWebSocketFactory,
 } from "./relay.js";
 
+export { isKeyBoundRelaySessionId } from "./relay-ownership.js";
+
 export {
   createLocalStoragePsLiteRelayTlsIdentityStore,
   createRustlsPsLiteRelayTlsFactory,
