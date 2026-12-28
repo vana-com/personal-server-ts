@@ -486,7 +486,13 @@ export interface PdppChainEnforcementPort {
 }
 
 export type PdppChainDecision =
-  { ok: true } | { ok: false; retryable: boolean; reason: string };
+  | { ok: true }
+  | {
+      ok: false;
+      retryable: boolean;
+      reason: string;
+      code?: "grant_expired";
+    };
 
 /**
  * The slice of the owner access feed a PDPP read can populate.
@@ -1190,7 +1196,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
           return {
             error: sendError(
               c,
-              new PdppError("grant_revoked", decision.reason),
+              new PdppError(decision.code ?? "grant_revoked", decision.reason),
               reqId,
             ),
           };

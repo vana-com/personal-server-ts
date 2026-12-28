@@ -34,6 +34,11 @@ import {
   type StreamSyncReadPort,
 } from "@opendatalabs/personal-server-ts-core/api";
 
+import {
+  createScopeDeletionTracker,
+  type ScopeDeletionTracker,
+} from "@opendatalabs/personal-server-ts-core/sync";
+
 const SERVER_ORIGIN = "https://ps-lite.local";
 const SCOPE = "instagram.profile";
 const owner = createTestWallet(7);
@@ -100,7 +105,11 @@ async function ownerSigned(
 
 const OTHER = "0x2222222222222222222222222222222222222222";
 
-async function harness(bound: string, latched: boolean) {
+async function harness(
+  bound: string,
+  latched: boolean,
+  scopeDeletions?: ScopeDeletionTracker,
+) {
   const store = createInMemoryMcpConnectionStore();
   const created = await createMcpConnection(
     { displayName: "Claude" },
@@ -129,6 +138,7 @@ async function harness(bound: string, latched: boolean) {
     mcpConnectionStore: store,
     streamSyncRead: emptyReader,
     accountModeAuthority: mode,
+    scopeDeletions,
     auth: createWeb3SignedPsLiteAuth({
       origin: SERVER_ORIGIN,
       ownerAddress: owner.address,
@@ -171,6 +181,27 @@ const mcpReadScope = (token: string) =>
       params: { name: "read_scope", arguments: { scope: SCOPE } },
     }),
   });
+
+describe("Lite MCP reads of a scope its owner deleted", () => {
+  it("serves the scope until the deletion is known, then refuses it", async () => {
+    const tracker = createScopeDeletionTracker({ serverOwner: owner.address });
+    const h = await harness(owner.address, false, tracker);
+    const saved = await h.runtime.fetch(
+      await ownerSigned("POST", `/v1/data/${SCOPE}`, { username: "stale" }),
+    );
+    expect(saved.status).toBe(201);
+    const before = await h.runtime.fetch(mcpReadScope(h.token));
+    expect(await before.text()).toContain("stale");
+
+    tracker.markDeleted(SCOPE, {
+      deletedAt: "2099-01-01T00:00:00.000Z",
+      version: "4",
+    });
+    const after = await (await h.runtime.fetch(mcpReadScope(h.token))).text();
+    expect(after).toContain("DATA_DELETED");
+    expect(after).not.toContain("stale");
+  });
+});
 
 describe.each([
   {

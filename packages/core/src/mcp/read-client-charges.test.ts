@@ -22,6 +22,7 @@ import { buildDataBlocksAsync } from "../storage/blocks/build.js";
 import { readBuiltScopeBlocks } from "../storage/blocks/page.js";
 import { buildBinaryEnvelopeData } from "../contracts/binary.js";
 import { computeDataPointId } from "../sync/data-point-id.js";
+import { createScopeDeletionTracker } from "../sync/scope-deletions.js";
 
 /**
  * What a paid MCP session charges, pinned at the counts the pre-handler storage
@@ -418,6 +419,26 @@ describe("mcp/read-client charges", () => {
     });
     await expect(unpaid).rejects.toBeInstanceOf(McpDataReadError);
     await expect(unpaid).rejects.toMatchObject({ status: 402 });
+    expect(h.paymentFetch).not.toHaveBeenCalled();
+  });
+
+  it("refuses a deleted scope on a paid session without charging for it", async () => {
+    const h = await harness();
+    const tracker = createScopeDeletionTracker({ serverOwner: OWNER });
+    tracker.markDeleted(SCOPE, {
+      deletedAt: "2099-01-01T00:00:00.000Z",
+      version: "4",
+    });
+    h.deps.scopeDeletions = tracker;
+
+    await expect(
+      h.client.readScopeBlocks({
+        scope: SCOPE,
+        grantId: GRANT_ID,
+        payment: await h.proof(),
+        tool: "read_scope",
+      }),
+    ).rejects.toMatchObject({ status: 410 });
     expect(h.paymentFetch).not.toHaveBeenCalled();
   });
 

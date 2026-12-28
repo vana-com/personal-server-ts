@@ -99,6 +99,7 @@ import {
   type McpScopeRequestApprovalUrlHook,
 } from "@opendatalabs/personal-server-ts-core/mcp";
 import {
+  resolveReadDeletion,
   type OwnedAccountStorageMode,
   type PersonalServerDataApiDeps,
   type PersonalServerApiAuthPort,
@@ -237,15 +238,10 @@ export interface McpRouteDeps {
   /** Opt-in `notShared` on `list_granted_scopes`; see McpToolContext. */
   mcpExposeUnsharedScopes?: boolean;
   /**
-   * The deletion tracker and owner the ordinary data route gets; used only
-   * by the owner-wide `notShared` listing, never by reads. No canonical view:
-   * canonical-only scopes join `notShared` together with moving MCP reads to
-   * the canonical view (follow-up after the demo).
+   * The tracker the data route gets, so a scope its owner deleted is refused
+   * and left out of listings here too.
    */
-  mcpOwnerListingDeps?: Pick<
-    PersonalServerDataApiDeps,
-    "scopeDeletions" | "serverOwner"
-  >;
+  scopeDeletions?: PersonalServerDataApiDeps["scopeDeletions"];
   /** Opt-in `nextAction` on read-side `scope_not_granted`. */
   mcpScopeRequestGuidance?: boolean;
   /** Allow the owner to narrow connection scopes; default off. */
@@ -528,6 +524,8 @@ function buildWriteClient(
     serverOrigin: resolveOrigin(deps.serverOrigin),
     granteeAccount,
     storage: dataApiDeps.storage,
+    isDeleted: async (scope, entry) =>
+      (await resolveReadDeletion(dataApiDeps, scope, entry)) !== null,
     sessionStore: deps.mcpWrites.sessionStore,
     dispatch: deps.mcpWrites.dispatch,
     authorize: async ({ scope, grantId }) => {
@@ -1403,7 +1401,6 @@ export function mcpStreamableHttpRoutes(deps: McpRouteDeps): Hono {
       serverOrigin: resolveOrigin(deps.serverOrigin),
       granteeAccount,
       dataApiDeps,
-      ownerListingDeps: deps.mcpOwnerListingDeps,
     });
     const response = await handleMcpStreamableHttpRequest(c.req.raw, {
       connection: record,

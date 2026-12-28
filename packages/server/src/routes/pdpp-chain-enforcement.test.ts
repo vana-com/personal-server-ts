@@ -48,6 +48,7 @@ import {
 import type { GatewayGrantResponse } from "@opendatalabs/vana-sdk/browser";
 import pino from "pino";
 import { chainPermissionEnforcement } from "../pdpp/chain-enforcement.js";
+import { pdppBlobsRoutes } from "./pdpp-blobs.js";
 import { pdppRecordsRoutes } from "./pdpp-records.js";
 
 const logger = pino({ level: "silent" });
@@ -200,17 +201,21 @@ function harness(options: HarnessOptions = {}) {
         });
 
   const app = new Hono();
+  const deps = {
+    auth: createFixtureAuthorizationService({ "client-tok": token }),
+    chainEnforcement: enforcement,
+    declarations,
+    instancesForSubject: () => ["inst_1"],
+    store,
+  };
   app.route(
     "/v1",
     pdppRecordsRoutes({
       accountStorageMode: explicitLegacyStorageMode("unswitched"),
-      auth: createFixtureAuthorizationService({ "client-tok": token }),
-      chainEnforcement: enforcement,
-      declarations,
-      instancesForSubject: () => ["inst_1"],
-      store,
+      ...deps,
     }),
   );
+  app.route("/v1/blobs", pdppBlobsRoutes(deps));
   return app;
 }
 
@@ -267,15 +272,24 @@ describe("chain revocation actually takes effect", () => {
 });
 
 describe("expiry is enforced on the bearer path too", () => {
-  it("denies a read once the grant's ISO expiresAt is in the past", async () => {
-    const app = harness({
-      readChainGrant: async () =>
-        chainGrant({ expiresAt: "2026-01-01T00:00:00.000Z" }), // before NOW
-    });
+  it.each([
+    "/v1/streams/playlists/records",
+    "/v1/blobs/blob_1?instance_id=inst_1",
+  ])(
+    "%s reports grant_expired for an expired chain permission",
+    async (path) => {
+      const app = harness({
+        readChainGrant: async () =>
+          chainGrant({ expiresAt: "2026-01-01T00:00:00.000Z" }), // before NOW
+      });
 
-    const response = await read(app);
-    expect(response.status).toBe(401);
-  });
+      const response = await app.request(path, {
+        headers: { Authorization: "Bearer client-tok" },
+      });
+      expect(response.status).toBe(401);
+      expect((await response.json()).error.code).toBe("grant_expired");
+    },
+  );
 
   it("denies a read once the grant's uint256-seconds expiresAt is in the past", async () => {
     // Legacy encoding: decimal-string unix seconds.

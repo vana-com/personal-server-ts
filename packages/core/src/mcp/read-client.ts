@@ -22,6 +22,7 @@ import type { ServerAccount } from "../keys/server-account.js";
 import type { ScopeSummary } from "../storage/index/types.js";
 import type {
   DataBlockManifest,
+  DataScopeBlock,
   ReadScopeBlocksResponse,
 } from "../storage/blocks/types.js";
 import type { McpScopeUnavailableError } from "./scope-loads.js";
@@ -87,8 +88,9 @@ function pathUnder(path: string, prefix: string): boolean {
   );
 }
 
+// Record keys can hold line breaks, so every label pattern needs the `s` flag.
 function groupLabelSegments(path: string): string[] {
-  const match = /^\$\.data(?:\.metadata)?\.\{(.+):(.+)\}$/.exec(path);
+  const match = /^\$\.data(?:\.metadata)?\.\{(.+):(.+)\}$/s.exec(path);
   return match ? [match[1]!, match[2]!] : [];
 }
 
@@ -230,7 +232,7 @@ function isRedactedKeyName(
  * the key's existence is served.
  */
 function sanitizeGroupLabel(path: string, ctx: BlockRedactionContext): string {
-  const match = /^(\$\.data(?:\.metadata)?)\.\{(.+):(.+)\}$/.exec(path);
+  const match = /^(\$\.data(?:\.metadata)?)\.\{(.+):(.+)\}$/s.exec(path);
   if (!match) return path;
   const parent = match[1] === "$.data" ? "data" : "metadata";
   const first = isRedactedKeyName(parent, match[2]!, ctx) ? "…" : match[2]!;
@@ -272,10 +274,13 @@ function redactBlockValue(
   ctx: BlockRedactionContext,
 ): unknown {
   if (!isPlainObject(value)) return value;
-  if (path === "$.data" || /^\$\.data\.\{.*\}$/.test(path)) {
+  if (path === "$.data" || /^\$\.data\.\{.*\}$/s.test(path)) {
     return stripDataLevelKeys(value, ctx);
   }
-  if (path === "$.data.metadata" || /^\$\.data\.metadata\.\{.*\}$/.test(path)) {
+  if (
+    path === "$.data.metadata" ||
+    /^\$\.data\.metadata\.\{.*\}$/s.test(path)
+  ) {
     if (!ctx.dropMetadataLineage) return value;
     const { lineage: _metadataLineage, ...rest } = value;
     return rest;
@@ -313,6 +318,104 @@ function redactBlockPayloadsForGrantee<
       }
       return [{ ...block, path: sanitizeGroupLabel(block.path, ctx), value }];
     });
+}
+
+/** The pagers mark a block served in byte slices by this path suffix. */
+const BYTE_SLICE_SUFFIX = /\[bytes (\d+):(\d+)\]$/;
+
+/** The blocks `redactBlockValue` and `sanitizeGroupLabel` can change. */
+const CONTAINER_BLOCK_PATH = /^\$(?:\.data(?:\.metadata)?(?:\.\{.*\})?)?$/s;
+
+/**
+ * One block, whole. Storage may page a record whose blocks it never saved, by
+ * building them from the envelope; such a block cannot be looked up by id, so
+ * it is built the same way here.
+ */
+async function loadWholeBlock(
+  storage: Pick<
+    PersonalServerDataApiDeps["storage"],
+    "readEnvelope" | "readScopeBlocks"
+  >,
+  scope: string,
+  collectedAt: string,
+  blockId: string,
+): Promise<DataScopeBlock> {
+  const stored = await storage.readScopeBlocks?.(scope, collectedAt, {
+    blockIds: [blockId],
+    maxBytes: Number.MAX_SAFE_INTEGER,
+  });
+  const byId = (block: DataScopeBlock) => block.id === blockId;
+  const found =
+    stored?.blocks.find(byId) ??
+    (
+      await buildDataBlocksAsync({
+        scope,
+        collectedAt,
+        content: await storage.readEnvelope(scope, collectedAt),
+      })
+    ).blocks.find(byId);
+  if (!found) {
+    throw new Error(`Block "${blockId}" could not be loaded to redact it`);
+  }
+  return found;
+}
+
+/**
+ * Redact one page of stored blocks. A container block too large for the page
+ * arrives as a slice of its JSON text, where the keys to strip cannot be found.
+ * It is loaded whole, redacted, and sliced again at the same offsets. The
+ * redacted text is never longer, so the caller's cursor still walks all of it.
+ */
+async function redactServedBlocksForGrantee(
+  storage: Pick<
+    PersonalServerDataApiDeps["storage"],
+    "readEnvelope" | "readScopeBlocks"
+  >,
+  scope: string,
+  collectedAt: string,
+  served: DataScopeBlock[],
+): Promise<DataScopeBlock[]> {
+  const slices = new Map<string, { start: number; end: number }>();
+  const blocks: DataScopeBlock[] = [];
+  for (const block of served) {
+    const slice = BYTE_SLICE_SUFFIX.exec(block.path);
+    if (
+      !slice ||
+      !CONTAINER_BLOCK_PATH.test(block.path.slice(0, slice.index))
+    ) {
+      blocks.push(block);
+      continue;
+    }
+    slices.set(block.id, { start: Number(slice[1]), end: Number(slice[2]) });
+    blocks.push(await loadWholeBlock(storage, scope, collectedAt, block.id));
+  }
+  const redacted = redactBlockPayloadsForGrantee(
+    blocks,
+    await resolveBlockRedactionContext(storage, scope, collectedAt, blocks),
+  );
+  return redacted.flatMap((block) => {
+    const slice = slices.get(block.id);
+    if (!slice) return [block];
+    const text =
+      typeof block.value === "string"
+        ? block.value
+        : JSON.stringify(block.value);
+    const bytes = new TextEncoder().encode(text);
+    const end = Math.min(slice.end, bytes.length);
+    if (slice.start >= end) return [];
+    return [
+      {
+        ...block,
+        path: `${block.path}[bytes ${slice.start}:${end}]`,
+        mediaType: block.mediaType.startsWith("text/")
+          ? block.mediaType
+          : "text/plain; charset=utf-8",
+        value: new TextDecoder().decode(bytes.slice(slice.start, end)),
+        sizeBytes: end - slice.start,
+        truncated: end < bytes.length,
+      },
+    ];
+  });
 }
 
 export interface McpScopeMetadata {
@@ -568,21 +671,6 @@ export interface CreateMcpDataReadClientOptions {
    * the exact same handler + ports so policy and access-logging are identical.
    */
   dataApiDeps: PersonalServerDataApiDeps;
-  /**
-   * Deps for the owner-wide listing (`listOwnerScopes`) only: the deletion
-   * tracker and owner the ordinary `GET /v1/data` listing receives, so a
-   * deleted scope is never listed. Kept apart from `dataApiDeps` so MCP reads
-   * keep serving exactly what they serve today.
-   *
-   * Deliberately no `legacyScopeView`: MCP reads serve the legacy file, and
-   * `notShared` lists only scopes `read_scope` can serve after approval.
-   * Canonical-only scopes join `notShared` together with moving MCP reads to
-   * the canonical view (follow-up after the demo).
-   */
-  ownerListingDeps?: Pick<
-    PersonalServerDataApiDeps,
-    "scopeDeletions" | "serverOwner"
-  >;
   /**
    * Base path the data API was mounted under externally — required so the
    * Web3Signed signature URI matches what `handlePersonalServerDataRequest`
@@ -994,19 +1082,10 @@ function buildReadClient(
     async listOwnerScopes() {
       const all: OwnerScopeSummary[] = [];
       for (let offset = 0; all.length < OWNER_SCOPE_LISTING_CAP;) {
-        const page = await listOwnerVisibleScopes(
-          {
-            ...options.dataApiDeps,
-            ...(options.ownerListingDeps && {
-              scopeDeletions: options.ownerListingDeps.scopeDeletions,
-              serverOwner: options.ownerListingDeps.serverOwner,
-            }),
-          },
-          {
-            limit: OWNER_SCOPE_PAGE_SIZE,
-            offset,
-          },
-        );
+        const page = await listOwnerVisibleScopes(options.dataApiDeps, {
+          limit: OWNER_SCOPE_PAGE_SIZE,
+          offset,
+        });
         all.push(...page.scopes);
         offset += OWNER_SCOPE_PAGE_SIZE;
         if (offset >= page.total || page.scopes.length === 0) break;
@@ -1281,14 +1360,11 @@ function buildReadClient(
           : {
               status: 200,
               ...result,
-              blocks: redactBlockPayloadsForGrantee(
+              blocks: await redactServedBlocksForGrantee(
+                storage,
+                scope,
+                selectedEntry.collectedAt,
                 result.blocks,
-                await resolveBlockRedactionContext(
-                  storage,
-                  scope,
-                  selectedEntry.collectedAt,
-                  result.blocks,
-                ),
               ),
             };
         if (search) given?.throwIfAborted();

@@ -120,6 +120,8 @@ export function buildDataApiDeps(
       read: () => mode,
     },
     auth,
+    scopeDeletions: deps.scopeDeletions,
+    serverOwner: deps.serverOwner,
     accessLogWriter: deps.accessLogWriter,
     readFulfillmentReporter: deps.readFulfillmentReporter,
     runtimeAvailability: deps.runtimeAvailability,

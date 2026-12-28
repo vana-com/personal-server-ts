@@ -17,7 +17,15 @@ import {
   buildWeb3SignedHeader,
   fixedModeAuthority,
 } from "@opendatalabs/personal-server-ts-core/test-utils";
-import type { SyncManager } from "@opendatalabs/personal-server-ts-core/sync";
+import {
+  createScopeDeletionTracker,
+  type SyncManager,
+} from "@opendatalabs/personal-server-ts-core/sync";
+import {
+  approveMcpConnection,
+  createInMemoryMcpConnectionStore,
+  createMcpConnection,
+} from "@opendatalabs/personal-server-ts-core/mcp";
 import type { ServerSigner } from "@opendatalabs/personal-server-ts-core/signing";
 import pino from "pino";
 import type { TokenStore } from "./token-store.js";
@@ -132,7 +140,7 @@ describe("createApp", () => {
     await rm(tempDir, { recursive: true, force: true });
   });
 
-  function makeApp() {
+  function makeApp(overrides: Partial<Parameters<typeof createApp>[0]> = {}) {
     const logger = pino({ level: "silent" });
     return createApp({
       accountModeAuthority: fixedModeAuthority("unswitched"),
@@ -146,8 +154,96 @@ describe("createApp", () => {
       gateway: createMockGateway(),
       accessLogWriter: createMockAccessLogWriter(),
       accessLogReader: createMockAccessLogReader(),
+      ...overrides,
     });
   }
+
+  it("refuses an MCP read of a scope once the owner's deletion is known", async () => {
+    const scope = "instagram.profile";
+    const store = createInMemoryMcpConnectionStore();
+    const created = await createMcpConnection(
+      { displayName: "Claude" },
+      { store, publicOrigin: SERVER_ORIGIN },
+    );
+    await approveMcpConnection(
+      {
+        connectionId: created.connectionId,
+        grants: [{ grantId: "grant-1", scopes: [scope] }],
+      },
+      { store },
+    );
+    const gateway = createMockGateway();
+    vi.mocked(gateway.getBuilder).mockResolvedValue({
+      id: created.granteeAddress,
+      ownerAddress: ownerWallet.address,
+      granteeAddress: created.granteeAddress,
+      publicKey: "0x04",
+      appUrl: "https://claude.test",
+      addedAt: "2026-01-21T10:00:00.000Z",
+    });
+    vi.mocked(gateway.getGrant).mockResolvedValue({
+      id: "grant-1",
+      grantorAddress: ownerWallet.address,
+      granteeId: created.granteeAddress,
+      scopes: [scope],
+      status: "confirmed",
+      addedAt: "2026-01-21T10:00:00.000Z",
+      expiresAt: null,
+      revokedAt: null,
+      revocationSignature: null,
+      paymentStatus: "paid",
+      grantVersion: "1",
+    } as never);
+    const tracker = createScopeDeletionTracker({
+      serverOwner: ownerWallet.address,
+    });
+    const app = makeApp({
+      gateway,
+      mcpConnectionStore: store,
+      scopeDeletions: tracker,
+    });
+    const body = JSON.stringify({ username: "stale" });
+    const saved = await app.request(`/v1/data/${scope}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: await buildWeb3SignedHeader({
+          wallet: ownerWallet,
+          aud: SERVER_ORIGIN,
+          method: "POST",
+          uri: `/v1/data/${scope}`,
+          body: new TextEncoder().encode(body),
+        }),
+      },
+      body,
+    });
+    expect(saved.status).toBe(201);
+    const read = async () => {
+      const res = await app.request(`/mcp/${created.connectionToken}`, {
+        method: "POST",
+        headers: {
+          Accept: "application/json, text/event-stream",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: "1",
+          method: "tools/call",
+          params: { name: "read_scope", arguments: { scope } },
+        }),
+      });
+      return res.text();
+    };
+    expect(await read()).toContain("stale");
+
+    tracker.markDeleted(scope, {
+      deletedAt: "2099-01-01T00:00:00.000Z",
+      version: "4",
+    });
+    const refused = await read();
+    expect(refused).toContain("DATA_DELETED");
+    expect(refused).not.toContain("stale");
+  });
 
   function makeAppWithControlPlaneToken() {
     const logger = pino({ level: "silent" });

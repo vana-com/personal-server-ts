@@ -2030,6 +2030,7 @@ export function createPsLiteRuntime(
             dataStorage,
             streamSyncRead: options.streamSyncRead,
             accountStorageMode,
+            scopeDeletions: options.scopeDeletions,
             accessLogWriter,
             readFulfillmentReporter: options.readFulfillmentReporter,
             now,
@@ -2077,6 +2078,7 @@ async function handleMcpRoute(input: {
   dataStorage: DataStoragePort;
   streamSyncRead?: StreamSyncReadPort;
   accountStorageMode?: OwnedAccountStorageMode;
+  scopeDeletions?: ScopeDeletionTracker;
   accessLogWriter: AccessLogWriter;
   readFulfillmentReporter?: PersonalServerReadFulfillmentReporter;
   now: () => Date;
@@ -2694,6 +2696,8 @@ async function handleMcpRoute(input: {
           read: () => mode,
         },
         auth: input.auth,
+        scopeDeletions: input.scopeDeletions,
+        serverOwner: input.serverOwner,
         accessLogWriter: input.accessLogWriter,
         readFulfillmentReporter: input.readFulfillmentReporter,
         runtimeAvailability: input.runtimeAvailability,

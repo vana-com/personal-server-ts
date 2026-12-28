@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import { createFileSearchCheck } from "./file-search-check.js";
 import { createMcpDataReadClient, McpDataReadError } from "./read-client.js";
 import { encodeDataBlockCursor } from "../storage/blocks/index.js";
+import { buildDataBlocks } from "../storage/blocks/build.js";
+import { readBuiltScopeBlocks } from "../storage/blocks/page.js";
+import type { DataStoragePort } from "../ports/index.js";
 import { buildBinaryEnvelopeData } from "../contracts/binary.js";
 import { createScopeDeletionTracker } from "../sync/scope-deletions.js";
 import { ProtocolError } from "../errors/catalog.js";
@@ -1302,6 +1305,7 @@ describe("mcp/read-client deletion gate", () => {
         data?: Record<string, unknown>;
         blocks?: unknown[];
         envelopeError?: Error;
+        readScopeBlocks?: DataStoragePort["readScopeBlocks"];
       } = {},
     ) {
       const envelopeData = options.data ?? {
@@ -1339,13 +1343,15 @@ describe("mcp/read-client deletion gate", () => {
             findByFileId: vi.fn(),
             findUnsynced: vi.fn(),
             readEnvelope,
-            readScopeBlocks: vi.fn().mockResolvedValue({
-              scope: "spine.health.summary",
-              collectedAt: "2026-06-05T00:00:00Z",
-              contentKind: "vana-envelope",
-              blocks: structuredClone(options.blocks ?? STAMPED_BLOCKS),
-              warnings: [],
-            }),
+            readScopeBlocks:
+              options.readScopeBlocks ??
+              vi.fn().mockResolvedValue({
+                scope: "spine.health.summary",
+                collectedAt: "2026-06-05T00:00:00Z",
+                contentKind: "vana-envelope",
+                blocks: structuredClone(options.blocks ?? STAMPED_BLOCKS),
+                warnings: [],
+              }),
             readBlockManifest: vi.fn().mockResolvedValue({
               version: 1 as const,
               scope: "spine.health.summary",
@@ -1409,6 +1415,150 @@ describe("mcp/read-client deletion gate", () => {
         description: "d",
         lineage: ["0xsource"],
       });
+    });
+
+    it.each([1, 7, 40, 100])(
+      "strips stamped keys from a record paged %i bytes at a time",
+      async (maxBytes) => {
+        const data = {
+          $writtenBy: { builder: "0xbeef", grantId: "g-w" },
+          note: "hello",
+          $lineage: { sources: ["0xsource"], writtenAt: "2026-06-05" },
+          lineage: ["0xsource"],
+          after: "kept",
+        };
+        const built = buildDataBlocks({
+          scope: "spine.health.summary",
+          collectedAt: "2026-06-05T00:00:00Z",
+          content: {
+            version: "1.0",
+            scope: "spine.health.summary",
+            collectedAt: "2026-06-05T00:00:00Z",
+            data,
+          },
+        });
+        const { client } = makeClient(
+          { grantId: "grant-1", builder: "0x2222" },
+          {
+            data,
+            readScopeBlocks: (_scope, _at, options) =>
+              readBuiltScopeBlocks(built, options),
+          },
+        );
+        let text = "";
+        let paths = "";
+        let cursor: string | undefined;
+        do {
+          const page = await client.readScopeBlocks({
+            scope: "spine.health.summary",
+            grantId: "grant-1",
+            maxBytes,
+            cursor,
+          });
+          for (const block of page.blocks) {
+            text +=
+              typeof block.value === "string"
+                ? block.value
+                : JSON.stringify(block.value);
+            paths += `${block.path}\n`;
+          }
+          cursor = page.nextCursor;
+        } while (cursor);
+        expect(text.endsWith('}{"note":"hello","after":"kept"}')).toBe(true);
+        expect(text).not.toMatch(/writtenBy|lineage|0xbeef|0xsource/);
+        expect(paths).not.toMatch(/writtenBy|lineage/);
+      },
+    );
+
+    it.each(["whole", "paged"])(
+      "strips stamped keys when another key holds a line break (%s)",
+      async (mode) => {
+        const data = {
+          $writtenBy: { builder: "0xbeef", grantId: "g-w" },
+          "a\u2028": 1,
+          z: "z".repeat(60_000),
+        };
+        const built = buildDataBlocks({
+          scope: "spine.health.summary",
+          collectedAt: "2026-06-05T00:00:00Z",
+          content: {
+            version: "1.0",
+            scope: "spine.health.summary",
+            collectedAt: "2026-06-05T00:00:00Z",
+            data,
+          },
+        });
+        const { client } = makeClient(
+          { grantId: "grant-1", builder: "0x2222" },
+          {
+            data,
+            readScopeBlocks: (_scope, _at, options) =>
+              readBuiltScopeBlocks(built, options),
+          },
+        );
+        let served = "";
+        let cursor: string | undefined;
+        do {
+          const page = await client.readScopeBlocks({
+            scope: "spine.health.summary",
+            grantId: "grant-1",
+            maxBytes: mode === "whole" ? 1_000_000 : 5_000,
+            cursor,
+          });
+          served += JSON.stringify(page.blocks);
+          cursor = page.nextCursor;
+        } while (cursor);
+        expect(built.blocks.some((b) => b.path.includes("$writtenBy"))).toBe(
+          true,
+        );
+        expect(served).not.toMatch(/writtenBy|0xbeef/);
+      },
+    );
+
+    it("redacts a paged block that storage can page but not look up by id", async () => {
+      const data = {
+        $writtenBy: { builder: "0xbeef", grantId: "g-w" },
+        note: "hello",
+      };
+      const built = buildDataBlocks({
+        scope: "spine.health.summary",
+        collectedAt: "2026-06-05T00:00:00Z",
+        content: {
+          version: "1.0",
+          scope: "spine.health.summary",
+          collectedAt: "2026-06-05T00:00:00Z",
+          data,
+        },
+      });
+      const { client } = makeClient(
+        { grantId: "grant-1", builder: "0x2222" },
+        {
+          data,
+          readScopeBlocks: async (_scope, _at, options) => {
+            const page = await readBuiltScopeBlocks(built, options);
+            return options.blockIds ? { ...page, blocks: [] } : page;
+          },
+        },
+      );
+      let text = "";
+      let cursor: string | undefined;
+      do {
+        const page = await client.readScopeBlocks({
+          scope: "spine.health.summary",
+          grantId: "grant-1",
+          maxBytes: 7,
+          cursor,
+        });
+        for (const block of page.blocks) {
+          text +=
+            typeof block.value === "string"
+              ? block.value
+              : JSON.stringify(block.value);
+        }
+        cursor = page.nextCursor;
+      } while (cursor);
+      expect(text.endsWith('{"note":"hello"}')).toBe(true);
+      expect(text).not.toMatch(/writtenBy|0xbeef/);
     });
 
     it("keeps an unstamped record's lineage field on a grantee block read", async () => {

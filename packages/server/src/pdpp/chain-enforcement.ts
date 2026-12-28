@@ -45,6 +45,7 @@
  * grant read for as long as a caller kept retrying.
  */
 
+import { GrantExpiredError } from "@opendatalabs/personal-server-ts-core/errors";
 import {
   verifyPdppGrantBinding,
   type PdppGrantBindingStore,
@@ -154,11 +155,12 @@ export function chainPermissionEnforcement(
         });
       } catch (err) {
         // Every failure here is definite: owner mismatch, grantee mismatch,
-        // wrong deployment, or revocation. None improve on retry.
+        // wrong deployment, revocation, or expiry. None improve on retry.
         return {
           ok: false,
           reason: (err as Error).message,
           retryable: false,
+          ...(err instanceof GrantExpiredError && { code: "grant_expired" }),
         };
       }
 

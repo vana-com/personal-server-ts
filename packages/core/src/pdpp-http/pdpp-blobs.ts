@@ -15,6 +15,7 @@ import {
   storedInstanceFor,
 } from "../ports/pdpp-auth.js";
 import type {
+  PdppChainDecision,
   PdppChainEnforcementPort,
   PdppPublicOrigin,
 } from "./pdpp-records.js";
@@ -295,16 +296,16 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
     // client whose chain entry is gone learns nothing about the blob.
     if (deps.chainEnforcement && context.tokenKind === "client") {
       const grantId = context.grant?.grant_id;
-      const decision = grantId
+      const decision: PdppChainDecision = grantId
         ? await deps.chainEnforcement.authorize({
             clientId: context.clientId ?? "",
             pdppGrantId: grantId,
           })
-        : ({
+        : {
             ok: false,
             retryable: false,
             reason: "No chain binding for this grant",
-          } as const);
+          };
       if (!decision.ok) {
         if (decision.retryable)
           return {
@@ -321,7 +322,7 @@ export function pdppBlobsRoutes(deps: PdppBlobsRouteDeps): Hono {
         return {
           error: jsonError(
             c,
-            new PdppError("grant_revoked", decision.reason),
+            new PdppError(decision.code ?? "grant_revoked", decision.reason),
             reqId,
           ),
         };
