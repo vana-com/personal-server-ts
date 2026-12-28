@@ -1244,10 +1244,7 @@ export function createApp(deps: AppDeps): ServerApp {
     scopeRequestApprovalUrl: deps.mcpScopeRequestApprovalUrl,
     scopeRequestReviewHint: deps.mcpScopeRequestReviewHint,
     mcpExposeUnsharedScopes: deps.mcpExposeUnsharedScopes,
-    mcpOwnerListingDeps: {
-      scopeDeletions: deps.scopeDeletions,
-      serverOwner: deps.serverOwner,
-    },
+    scopeDeletions: deps.scopeDeletions,
     mcpOwnerAccessEdit: deps.mcpOwnerAccessEdit,
     mcpScopeRequestGuidance: deps.mcpScopeRequestGuidance,
     mcpRequestableScopes: deps.mcpRequestableScopes,

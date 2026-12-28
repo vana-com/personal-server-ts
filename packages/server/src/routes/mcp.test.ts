@@ -3396,7 +3396,7 @@ describe("MCP notShared owner listing deps (route level)", () => {
         hierarchyOptions,
         mcpExposeUnsharedScopes: true,
         accountStorageMode: fixedOwnedAccountStorageMode("unswitched"),
-        mcpOwnerListingDeps: opts.listingDeps as never,
+        ...opts.listingDeps,
         localApprovalPort: LOOPBACK_PORT,
         serverPort: MAIN_PORT,
       }),
@@ -3487,6 +3487,34 @@ describe("MCP notShared owner listing deps (route level)", () => {
     expect(body.notShared.map((s: { scope: string }) => s.scope)).toEqual([
       "youtube.history",
     ]);
+  });
+
+  it("refuses to read or list a deleted scope that the grant covers", async () => {
+    const { call } = await setup({
+      legacyScopes: ["instagram.profile", "instagram.likes"],
+      listingDeps: {
+        scopeDeletions: {
+          resolve: async (scope: string) =>
+            scope === "instagram.profile"
+              ? { deleted: true, deletedAt: "2099-01-01T00:00:00Z" }
+              : { deleted: false },
+        },
+      },
+    });
+    const refused = await call("read_scope", { scope: "instagram.profile" });
+    expect(JSON.stringify(refused)).toContain("DATA_DELETED");
+    expect(JSON.stringify(refused)).not.toContain("mcp_user");
+    const manifest = await call("list_scope_blocks", {
+      scope: "instagram.profile",
+    });
+    expect(manifest.blocks ?? []).toEqual([]);
+    const found = await call("search_personal_context", { query: "mcp_user" });
+    const hits = JSON.stringify(found.results ?? found.hits ?? found);
+    expect(hits).toContain("instagram.likes");
+    expect(hits).not.toContain('"scope":"instagram.profile"');
+
+    const kept = await call("read_scope", { scope: "instagram.likes" });
+    expect(JSON.stringify(kept)).toContain("mcp_user");
   });
 
   it("read_scope output for a legacy+canonical scope is unchanged by the listing deps", async () => {
