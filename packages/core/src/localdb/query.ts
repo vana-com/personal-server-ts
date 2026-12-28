@@ -550,6 +550,17 @@ export function createGrantHistory(db: SqlReader, link: ConnectionLink) {
         MAX(COALESCE((SELECT change_floor FROM db_meta WHERE id=1),0),COALESCE((SELECT MIN(seq)-1 FROM record_changes),(SELECT seq FROM sqlite_sequence WHERE name='record_changes'),0)) AS floor`);
       return row!;
     };
+    // A restored database gives its old sequence numbers to new changes. The
+    // change at the horizon tells the two histories apart; a compacted one
+    // is at or below the floor, which the checks below cover.
+    const changeAt = async (seq: number) => {
+      const [row] = await db.query<{ mark: string }>(
+        `SELECT json_array(connection_id,stream,pk_hash,op,stamp_o,stamp_r) AS mark
+         FROM record_changes WHERE seq=?`,
+        [seq],
+      );
+      return row?.mark ?? null;
+    };
     const now = await clock();
     let horizon = now.seq,
       since: number | null = null,
@@ -586,6 +597,13 @@ export function createGrantHistory(db: SqlReader, link: ConnectionLink) {
           (!Number.isSafeInteger(since) ||
             since < now.floor ||
             since > horizon))
+      )
+        throw new CursorExpiredError();
+      const here = await changeAt(pinned);
+      if (
+        payload.horizonChange !== undefined &&
+        here !== null &&
+        here !== payload.horizonChange
       )
         throw new CursorExpiredError();
     }
@@ -838,6 +856,7 @@ export function createGrantHistory(db: SqlReader, link: ConnectionLink) {
       query: signature,
       stream,
       horizon: String(horizon),
+      horizonChange: await changeAt(horizon),
       sinceHorizon: since === null ? null : String(since),
       offset: hasMore ? offset + limit : 0,
       orderKey: "code-point",

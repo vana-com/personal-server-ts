@@ -338,7 +338,12 @@ export function createHostedSignIn(options: HostedSignInOptions): HostedSignIn {
 
       const connection = await approveMcpConnection(
         { connectionId: authorization.connectionId, grants },
-        { store: draftOf(stored.value.connection), now: clock },
+        {
+          store: draftOf(stored.value.connection),
+          now: clock,
+          // The ingress takes an empty list only with the owner's signature.
+          allowsNoGrants: true,
+        },
       );
       const approved: McpOAuthAuthorizationRecord = {
         ...authorization,

@@ -109,7 +109,7 @@ function render({ findings, moved }) {
 
 // Narrow the report artifacts at the boundary. The suite generates a public assessment projection, but its
 // human-readable provenance can still name the short-lived document host. Keep that locator out of CI artifacts.
-const tunnel = /(?:https?:\/\/)?[a-z0-9-]+\.trycloudflare\.com(?::\d+)?(?:\/[^\s"<>'\\\u0060]*)?/giu;
+const tunnel = /(?:https?:\/\/)?(?:[a-z0-9-]+\.)+trycloudflare\.com(?::\d+)?(?:\/[^\s"<>'\\\u0060]*)?/giu;
 const redact = (value) =>
   typeof value === "string"
     ? value.replace(tunnel, "[temporary document host withheld]")

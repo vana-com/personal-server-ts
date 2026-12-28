@@ -415,6 +415,11 @@ function withEarlierDenials(
 export interface ApproveMcpConnectionOptions extends McpAnswerRules {
   store: Pick<McpConnectionStore, "mutate">;
   now?: () => Date;
+  /**
+   * The caller has the owner's own word that nothing is shared yet. Such a
+   * connection reads nothing until a later approval adds a grant.
+   */
+  allowsNoGrants?: boolean;
 }
 
 /**
@@ -445,7 +450,7 @@ export async function approveMcpConnection(
   input: ApproveMcpConnectionInput,
   options: ApproveMcpConnectionOptions,
 ): Promise<McpConnectionRecord> {
-  if (!input.grants.length) {
+  if (!input.grants.length && !options.allowsNoGrants) {
     throw new Error(
       "approveMcpConnection requires at least one grant; the consent flow must mint grants first",
     );
