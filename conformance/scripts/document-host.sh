@@ -46,8 +46,8 @@ case "$command" in
       launcher=$!
     fi
     # Many parallel runs share the quick-tunnel service, which refuses bursts; the supervisor retries with backoff,
-    # so give it several attempts before giving up.
-    deadline=$((SECONDS + ${PDPP_DOCUMENT_HOST_WAIT:-600}))
+    # so give it several attempts before giving up. The service can also take over ten minutes to publish a tunnel's name.
+    deadline=$((SECONDS + ${PDPP_DOCUMENT_HOST_WAIT:-1800}))
     while (( SECONDS < deadline )); do
       pid=""
       [[ ! -f "$pidfile" ]] || IFS= read -r pid < "$pidfile" || true
@@ -60,7 +60,7 @@ case "$command" in
       sleep 1
     done
     "$BASH" "$script" stop "$state" 8>&- || true
-    echo "document host did not reach public readiness within ${PDPP_DOCUMENT_HOST_WAIT:-600} seconds; see the private supervisor.log" >&2
+    echo "document host did not reach public readiness within ${PDPP_DOCUMENT_HOST_WAIT:-1800} seconds; see the private supervisor.log" >&2
     exit 70
     ;;
   stop)
@@ -106,12 +106,14 @@ case "$command" in
       origin=""
       limit=$((SECONDS + 60))
       while (( SECONDS < limit )) && kill -0 "$tunnel" 2>/dev/null; do
-        origin="$(grep -Eom1 'https://[a-z0-9-]+\.trycloudflare\.com' "$state/cloudflared.log" | head -n1 || true)"
+        # The name has one label (a-b.trycloudflare.com) or more (a-b.z1.trycloudflare.com).
+        origin="$(grep -Eom1 'https://([a-z0-9-]+\.)+trycloudflare\.com' "$state/cloudflared.log" | head -n1 || true)"
         [[ -z "$origin" ]] || break
         sleep 1
       done
       if [[ -n "$origin" ]]; then
-        limit=$((SECONDS + 180))
+        # A name can be published more than ten minutes late. Keep this tunnel meanwhile: a new one can wait as long.
+        limit=$((SECONDS + 1500))
         until probe "$origin"; do
           if ! kill -0 "$tunnel" 2>/dev/null || (( SECONDS >= limit )); then origin=""; break; fi
           sleep 2
