@@ -4,7 +4,7 @@
  * these tests only count what the runner already decides.
  */
 import { join } from "node:path";
-import { rm } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { afterEach, describe, expect, it } from "vitest";
 import { initializeDatabase } from "../storage/index-schema.js";
 import { openRecordStore } from "../pdpp/records-bootstrap.js";
@@ -72,6 +72,47 @@ function addOtherInstances(root: string) {
     db.close();
   }
 }
+
+/** The binding every boot registers for a declared source, used or not. */
+function registerUnused(root: string) {
+  const db = initializeDatabase(join(root, "index.db"));
+  try {
+    openRecordStore(db, false).registerConnection({
+      instance: "github:0xabc",
+      sourceId: SOURCE_ID,
+      method: CONNECTOR,
+      label: "",
+    });
+  } finally {
+    db.close();
+  }
+}
+
+describe("a declared source the owner never connected", () => {
+  it("imports nothing: no connection, stream or receipt for the publisher to announce", async () => {
+    const base = await scratch("legacy-report-");
+    directories.push(base);
+    const root = join(base, "root");
+    await mkdir(join(root, "data"), { recursive: true });
+    registerUnused(root);
+    const h = await direct(base, root);
+    closers.push(h.close);
+    await h.run();
+    for (const table of ["connections", "stream_state", "import_ledger"])
+      expect(await h.local.query(`SELECT * FROM ${table}`), table).toEqual([]);
+  }, 60_000);
+
+  it("still imports an empty stream of a connection that collected", async () => {
+    const base = await scratch("legacy-report-");
+    directories.push(base);
+    const root = join(base, "root");
+    writeLegacyStore(root, { repositories: rowsOf("repositories") });
+    const h = await direct(base, root);
+    closers.push(h.close);
+    await h.run();
+    expect(await h.receipts()).toHaveLength(STREAMS.length);
+  }, 60_000);
+});
 
 describe("legacy store import report", () => {
   it("is null before any run", async () => {

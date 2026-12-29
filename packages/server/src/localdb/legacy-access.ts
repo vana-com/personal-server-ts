@@ -249,7 +249,12 @@ export async function openLegacyAccess(
       // A verified stream with a known connection can be fetched-empty. Keep
       // that distinct from a missing peer, without hiding undeclared storage.
       for (const declaration of options.declarations)
-        for (const connection of store.listConnections(declaration.source_id))
+        for (const connection of store.listConnections(declaration.source_id)) {
+          // Boot registers a connection for every declared source, so a binding
+          // alone does not say the owner connected it. One that never held a
+          // record or a completion has nothing to import, and importing its
+          // empty streams would publish a source the owner does not have.
+          if (store.listHeldStreams(connection.instance).length === 0) continue;
           for (const stream of declaration.streams) {
             const row = prepare(
               "SELECT count(*) AS n FROM pdpp_records WHERE instance = ? AND stream = ? AND deleted = 0",
@@ -262,6 +267,7 @@ export async function openLegacyAccess(
                 rows: 0,
               };
           }
+        }
       await reader.assertRevision(expected);
     },
     async connections(sourceId) {
