@@ -1,7 +1,7 @@
 import { parseWeb3SignedHeader } from "@opendatalabs/vana-sdk/node";
 import { recoverMessageAddress, toHex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createFakeHost, createFakeFrontKeeper } from "../testing/fake-host.js";
 import { createFakeKeyDeriver, FAKE_CHAIN_ID } from "../testing/fake-keys.js";
 import { createFakeClock, settle } from "./clock.test-utils.js";
@@ -197,7 +197,10 @@ it(`isolates 50 people in five places through churn (seed ${seed})`, async () =>
     await clock.advance(1000);
     await done;
   }
-  expect((await host.list()).slots).toEqual([]);
+  // The fake host closes real sockets, which the fake clock does not wait for.
+  await vi.waitFor(async () => expect((await host.list()).slots).toEqual([]), {
+    timeout: 10_000,
+  });
   expect(streams.size).toBe(0);
   expect(clock.pending()).toBe(0);
 }, 30000);
