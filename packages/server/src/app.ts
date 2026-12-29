@@ -554,6 +554,8 @@ export function createApp(deps: AppDeps): ServerApp {
           getRecord: async (input) => (await linkedQuery()).getRecord(input),
           changesSince: async (input) =>
             (await linkedQuery()).changesSince(input),
+          newestEmittedAt: async (input) =>
+            (await linkedQuery()).newestEmittedAt?.(input),
           async *streamRecords(connection, stream) {
             yield* (await linkedQuery()).streamRecords(connection, stream);
           },

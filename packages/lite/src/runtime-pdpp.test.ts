@@ -23,6 +23,12 @@ import { testStampClock } from "../../core/src/test-utils/stamp-clock.js";
 import { DEFAULTS } from "../../core/src/schemas/server-config.js";
 import { createIndexedDbPsLiteRuntime } from "./browser-runtime.js";
 import { LITE_DEFAULT_GRANT_LIFETIME_SECONDS } from "./pdpp.js";
+import type {
+  LitePdppPersistence,
+  LitePdppStoredState,
+} from "./pdpp-persistence.js";
+import { createCursorSeal } from "../../core/src/api/pdpp-cursor-seal.js";
+import { PDPP_VERSION } from "../../core/src/pdpp-version.js";
 import {
   createBearerTokenPsLiteAuth,
   createPsLiteRuntime,
@@ -1310,5 +1316,147 @@ describe("PDPP Core on PS Lite", () => {
         requestsPerSecond: 100,
       });
     });
+  });
+});
+
+describe("an owner's own sync link when accounts come and go", () => {
+  const ALBUMS_SOURCE = "https://registry.pdpp.dev/sources/albums";
+  const declarationOf = (sourceId: string, stream: string) => {
+    const document = JSON.parse(DECLARATION);
+    document.source_id = sourceId;
+    document.streams[0].name = stream;
+    return JSON.stringify(document);
+  };
+
+  /** A Lite server whose saved state the test can read and change. */
+  async function server() {
+    let saved: LitePdppStoredState | undefined;
+    let revision = 0;
+    const persistence: LitePdppPersistence = {
+      load: async (_owner, seen) =>
+        seen === revision
+          ? { kind: "unchanged" }
+          : { kind: "loaded", revision, state: structuredClone(saved) },
+      save: async (_owner, expected, state) => {
+        if (expected !== revision) return false;
+        saved = structuredClone(state);
+        revision++;
+        return true;
+      },
+    };
+    const runtime = createPsLiteRuntime({
+      accessLogReader: createMemoryPsLiteAccessLogStore(),
+      accessLogWriter: createMemoryPsLiteAccessLogStore(),
+      tokenStore: createMemoryPsLiteTokenStore(),
+      saveConfig: async () => {},
+      active: true,
+      serverOrigin: LOCAL,
+      storage: createMemoryPsLiteStorage(),
+      auth: createBearerTokenPsLiteAuth({ ownerToken: "existing-owner" }),
+      serverOwner: OWNER.address,
+      pdpp: { persistence },
+    });
+    const pdpp = runtime.pdpp!;
+    const connect = async (
+      instanceId: string,
+      sourceId = SOURCE,
+      stream = "tracks",
+    ) => {
+      await pdpp.registerSource({
+        instanceId,
+        declaration: declarationOf(sourceId, stream),
+      });
+      await pdpp.replaceRecords({
+        instanceId,
+        stream,
+        emittedAt: EMITTED_AT,
+        records: [
+          {
+            key: instanceId,
+            data: { id: instanceId, title: "t", played_at: EMITTED_AT },
+          },
+        ],
+      } as Parameters<typeof pdpp.replaceRecords>[0]);
+    };
+    return {
+      connect,
+      state: () => saved!,
+      disconnect(instanceId: string) {
+        saved!.bindings = saved!.bindings.filter(
+          (binding) => binding.instanceId !== instanceId,
+        );
+        revision++;
+      },
+      read: (query: Record<string, string>, status = 200) =>
+        json(
+          direct(runtime)(`${RECORDS}?${new URLSearchParams(query)}`, {
+            headers: auth("existing-owner"),
+          }),
+          status,
+        ),
+    };
+  }
+
+  it("still works after an account without this data is connected", async () => {
+    const ps = await server();
+    await ps.connect("a");
+    await ps.connect("b");
+    const first = await ps.read({ changes_since: "beginning", limit: "1" });
+    expect(first.has_more).toBe(true);
+    const whole = await ps.read({ changes_since: "beginning" });
+    // A read that names no source covers every account of the owner.
+    expect(whole.data).toHaveLength(2);
+    await ps.connect("albums-1", ALBUMS_SOURCE, "albums");
+    const later = await ps.read({ changes_since: whole.next_changes_since });
+    expect(later.data).toEqual([]);
+    const page = await ps.read({
+      changes_since: "beginning",
+      limit: "1",
+      cursor: first.next_cursor,
+    });
+    expect(page.data).toHaveLength(1);
+  });
+
+  it("is answered 410 when one of its accounts is gone, or a new one has this data", async () => {
+    const ps = await server();
+    await ps.connect("a");
+    await ps.connect("b");
+    const both = await ps.read({ changes_since: "beginning" });
+    ps.disconnect("b");
+    expect(
+      await ps.read({ changes_since: both.next_changes_since }, 410),
+    ).toMatchObject({ error: { code: "cursor_expired" } });
+    const one = await ps.read({ changes_since: "beginning" });
+    expect(one.data).toHaveLength(1);
+    await ps.connect("c");
+    expect(
+      await ps.read({ changes_since: one.next_changes_since }, 410),
+    ).toMatchObject({ error: { code: "cursor_expired" } });
+  });
+
+  it("goes on from a link that v1.77.2 gave", async () => {
+    const ps = await server();
+    await ps.connect("a");
+    await ps.connect("b");
+    const { next_changes_since: link } = await ps.read({
+      changes_since: "beginning",
+    });
+    const seal = createCursorSeal(ps.state().cursorKey);
+    const under = (scope: unknown) => [
+      PDPP_VERSION,
+      ["owner", OWNER.address.toLowerCase(), null, scope],
+      "tracks",
+      null,
+      null,
+      "desc",
+      null,
+    ];
+    // Without a token there is no limit: the binding names none.
+    const [set, inner] = JSON.parse(
+      await seal.open("sync", under([null]), link),
+    );
+    expect(JSON.parse(set)).toEqual(["a", "b"]);
+    const old = await seal.seal("sync", under(["a", "b"]), inner);
+    expect((await ps.read({ changes_since: old })).data).toEqual([]);
   });
 });

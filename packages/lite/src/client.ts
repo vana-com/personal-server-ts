@@ -1,3 +1,4 @@
+import { GATEWAY_REQUIRED_MESSAGE } from "@opendatalabs/personal-server-ts-core/schemas";
 import {
   leavesUnconfirmed,
   type CycleReport,
@@ -372,7 +373,7 @@ export async function startPersonalServer(
       throw new Error("Personal Server identity and URL are required");
     }
     if (!current.gatewayConfig) {
-      throw new Error("Personal Server gateway config is required");
+      throw new Error(GATEWAY_REQUIRED_MESSAGE);
     }
     const request = createPersonalServerRegistrationRequest({
       gatewayConfig: current.gatewayConfig,

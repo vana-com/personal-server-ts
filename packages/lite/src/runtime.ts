@@ -109,6 +109,7 @@ import type {
 } from "@opendatalabs/vana-sdk/browser";
 import type { AccessLogWriter } from "@opendatalabs/personal-server-ts-core/logging/access-log";
 import type { AccessLogReader } from "@opendatalabs/personal-server-ts-core/logging/access-reader";
+import { reportedGateway } from "@opendatalabs/personal-server-ts-core/schemas";
 import type { ServerSigner } from "@opendatalabs/personal-server-ts-core/signing";
 import type { SyncManager } from "@opendatalabs/personal-server-ts-core/sync";
 import {
@@ -1454,8 +1455,8 @@ export function createPsLiteRuntime(
             // No owner here: relay requests reach this fetch too. In-process
             // callers use getOwnerAddress.
             apiOrigin,
-            gatewayUrl: options.config?.gateway?.url ?? null,
-            gatewayConfig: options.config?.gateway ?? null,
+            gatewayUrl: reportedGateway(options.config?.gateway)?.url ?? null,
+            gatewayConfig: reportedGateway(options.config?.gateway),
             identity,
             registration,
             active,

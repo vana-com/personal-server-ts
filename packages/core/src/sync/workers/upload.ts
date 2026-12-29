@@ -9,6 +9,7 @@ import {
 import type { GatewayClient, Keyring } from "@opendatalabs/vana-sdk/browser";
 import type { CancellableRegistration } from "../cancellable-gateway.js";
 import {
+  envelopeDataHash,
   publishVersion,
   type FencedPublicationPort,
   type PublicationRecord,
@@ -381,6 +382,8 @@ export async function uploadOne(
         // The marker is written at ingest, after the owner deleted the scope
         // and imported it again: a deliberate re-add, not a recovery.
         deletionAcknowledgedAtIngest: entry.afterTombstoneVersion != null,
+        ownsEarlierVersion: (dataHash) =>
+          isOlderSnapshot(deps, entry, dataHash),
       });
   const { dataPointId, url, sizeBytes } = proof;
   // Past the deadline the registration may have landed, but the local rows are
@@ -521,6 +524,34 @@ function olderUnsynced(deps: UploadWorkerDeps, head: IndexEntry): IndexEntry[] {
     }
     if (page.length < VERSION_PAGE) return older;
   }
+}
+
+/**
+ * Whether `dataHash` is the content of an older unpublished snapshot of
+ * `head`'s coalesced scope. Its upload may have stored its bytes and lost the
+ * registration; it is never retried, so it would hold its version's slot in a
+ * write-once store for good. A snapshot from the other side of a deletion does
+ * not count: it must not come back.
+ */
+async function isOlderSnapshot(
+  deps: UploadWorkerDeps,
+  head: IndexEntry,
+  dataHash: `0x${string}`,
+): Promise<boolean> {
+  if (!isCoalescedScope(head.scope)) return false;
+  for (const entry of olderUnsynced(deps, head)) {
+    if (
+      (entry.afterTombstoneVersion ?? null) !==
+      (head.afterTombstoneVersion ?? null)
+    )
+      continue;
+    const envelope = await deps.storage
+      .readEnvelope(entry.scope, entry.collectedAt)
+      .catch(() => null);
+    if (envelope && envelopeDataHash(envelope) === dataHash.toLowerCase())
+      return true;
+  }
+  return false;
 }
 
 /**

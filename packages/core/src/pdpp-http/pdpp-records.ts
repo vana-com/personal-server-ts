@@ -1262,7 +1262,8 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
   /**
    * The connections an owner token may read. A `source` narrows the read and
    * never widens it: a token scoped to one source refuses any other, and a
-   * token with no source scope reads only the source the request names.
+   * token with no source scope reads only the source the request names. Only a
+   * context that says `allConnections` reads all of them without naming one.
    */
   function ownerInstances(
     context: PdppTokenContext,
@@ -1300,7 +1301,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
     }
     const current = deps.instancesForSubject?.(subject);
     if (!current) return [];
-    if (!context.instanceIds) return [];
+    if (!context.instanceIds) return context.allConnections ? current : [];
     return context.instanceIds.filter((instance) => current.includes(instance));
   }
 
@@ -1408,41 +1409,28 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
           ? deps.declarations.list().map((d) => d.name)
           : (context.grant?.streams.map((s) => s.name) ?? []);
       const data = [];
+      const capped: string[] = [];
       for (const stream of new Set(names)) {
         const { declaration, ownerInstanceIds } = readDeclaration(
           context,
           stream,
         );
         const scope = resolveReadScope(context, stream, declaration);
-        let count = 0,
-          scanned = 0,
-          latest: number | null = null;
-        for (const instance of context.tokenKind === "owner"
-          ? ownerInstanceIds
-          : scope.instanceIds) {
-          for await (const row of localQuery.streamRecords(instance, stream)) {
-            if (++scanned > STREAM_COUNT_CAP) break;
-            const body = JSON.parse(row.body);
-            if (
-              !recordKeyWithinGrantResources(
-                row.recordKey,
-                scope.streamGrant,
-              ) ||
-              !recordWithinGrantTimeConstraint(body, scope.streamGrant)
-            )
-              continue;
-            count++;
-            latest = Math.max(latest ?? row.emittedAt, row.emittedAt);
-          }
-        }
+        const summary = await summarizeLinkedVisible(
+          localQuery,
+          stream,
+          context.tokenKind === "owner" ? ownerInstanceIds : scope.instanceIds,
+          scope.streamGrant,
+        );
+        if (summary.budgetExhausted) capped.push(stream);
         data.push({
           object: "stream",
           name: stream,
-          record_count: scanned > STREAM_COUNT_CAP ? null : count,
-          last_updated: latest === null ? null : new Date(latest).toISOString(),
+          record_count: summary.recordCount,
+          last_updated: summary.lastUpdated,
         });
       }
-      return c.json({ object: "list", data }, 200, {
+      return c.json({ object: "list", data, ...notCounted(capped) }, 200, {
         "Request-Id": reqId,
         "PDPP-Version": PDPP_VERSION,
       });
@@ -1484,7 +1472,12 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
         if (!linked && !direct.has(name)) continue;
         const summary = linked
           ? await linked(({ recordQuery }) =>
-              summarizeLinkedGrantVisible(recordQuery, streamGrant),
+              summarizeLinkedVisible(
+                recordQuery,
+                name,
+                streamGrant.instance_ids,
+                streamGrant,
+              ),
             )
           : summarizeGrantVisible(
               reads(context),
@@ -1520,19 +1513,7 @@ export function pdppRecordsRoutes(deps: PdppRecordsRouteDeps): Hono {
           ...(s.confirmation && { confirmation: s.confirmation }),
           ...(s.status && { visibility: s.visibility, status: s.status }),
         })),
-        ...(cappedStreams.length > 0 && {
-          meta: {
-            warnings: [
-              {
-                code: "record_count_not_counted",
-                // Machine-readable: clients must not parse the prose to learn
-                // which streams were truncated.
-                streams: cappedStreams,
-                message: `record_count is null for ${cappedStreams.join(", ")}: more than ${STREAM_COUNT_CAP} grant-visible records, or the scan budget was reached`,
-              },
-            ],
-          },
-        }),
+        ...notCounted(cappedStreams),
       },
       200,
       { "Request-Id": reqId, "PDPP-Version": PDPP_VERSION },
@@ -2740,27 +2721,33 @@ interface GrantVisibleSummary {
   budgetExhausted: boolean;
 }
 
-async function summarizeLinkedGrantVisible(
+/** `grant` absent: an owner's read, which hides nothing. */
+async function summarizeLinkedVisible(
   query: RecordQuery,
-  grant: StreamGrant,
+  stream: string,
+  instanceIds: readonly string[],
+  grant: StreamGrant | undefined,
 ): Promise<GrantVisibleSummary> {
   let count = 0;
   let scanned = 0;
   let latest: string | null = null;
-  for (const instance of grant.instance_ids) {
+  for (const instance of instanceIds) {
     let cursor: string | null = null;
     do {
       const page = await query.listRecords({
         connectionId: instance,
-        stream: grant.name,
+        stream,
         limit: 100,
         cursor: cursor ?? undefined,
       });
       for (const record of page.records) {
         if (++scanned > STREAM_SCAN_ROW_BUDGET) {
+          const hidesNothing = !grant?.resources && !grant?.time_constraint;
           return {
             recordCount: null,
-            lastUpdated: null,
+            lastUpdated: hidesNothing
+              ? await newestOf(query, stream, instanceIds)
+              : null,
             budgetExhausted: true,
           };
         }
@@ -2779,6 +2766,40 @@ async function summarizeLinkedGrantVisible(
     lastUpdated: latest,
     budgetExhausted: count > STREAM_COUNT_CAP,
   };
+}
+
+/** The newest record time over whole streams; null when any is not known. */
+async function newestOf(
+  query: RecordQuery,
+  stream: string,
+  instanceIds: readonly string[],
+): Promise<string | null> {
+  let newest: number | null = null;
+  for (const connectionId of instanceIds) {
+    const at = await query.newestEmittedAt?.({ connectionId, stream });
+    if (at === undefined) return null;
+    if (at !== null) newest = Math.max(newest ?? at, at);
+  }
+  return newest === null ? null : new Date(newest).toISOString();
+}
+
+/** What a stream listing says about streams it did not count to the end. */
+function notCounted(streams: readonly string[]) {
+  return (
+    streams.length > 0 && {
+      meta: {
+        warnings: [
+          {
+            code: "record_count_not_counted",
+            // Machine-readable: clients must not parse the prose to learn
+            // which streams were truncated.
+            streams,
+            message: `record_count is null for ${streams.join(", ")}: more than ${STREAM_COUNT_CAP} grant-visible records, or the scan budget was reached`,
+          },
+        ],
+      },
+    }
+  );
 }
 
 /**

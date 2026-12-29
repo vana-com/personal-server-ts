@@ -4,6 +4,7 @@ import type * as Relay from "./relay.js";
 import { startPsLiteRelayClient } from "./relay.js";
 import { startPersonalServer } from "./client.js";
 import { createKeyring } from "@opendatalabs/vana-sdk/browser";
+import { DEFAULTS } from "@opendatalabs/personal-server-ts-core/schemas";
 
 vi.mock("./relay.js", async (original) => ({
   ...(await original<typeof Relay>()),
@@ -33,7 +34,10 @@ it.each([false, true])(
     const ps = await startPersonalServer({
       ownerSignature: signature,
       ownerReadBeforeRegistration: true,
-      configDefaults: { sync: { enabled: false } },
+      configDefaults: {
+        sync: { enabled: false },
+        gateway: { ...DEFAULTS.gateway, url: "https://gateway.test" },
+      },
       gateway: { getServer, registerServer } as never,
       relay: { sessionId: "boot-test", publicSuffix: "relay.example" },
     });

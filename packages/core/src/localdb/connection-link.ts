@@ -91,6 +91,15 @@ export function createLinkedRecordQuery(
         ? page
         : "gone";
     },
+    async newestEmittedAt({ connectionId, stream }) {
+      const selected = await target(connectionId, stream);
+      if (!selected) return null;
+      const newest = await query.newestEmittedAt?.({
+        connectionId: selected.id,
+        stream,
+      });
+      return (await valid(selected, connectionId, stream)) ? newest : null;
+    },
     async *streamRecords(instance, stream) {
       const selected = await target(instance, stream);
       if (!selected) return;

@@ -74,6 +74,15 @@ describe("host-authorized connection links", () => {
       await query.listRecords({ connectionId: "handle-b", stream: "selected" }),
     ).toEqual(a);
   });
+  it("names the newest time only of a stream the link selects", async () => {
+    const { query, deleted } = await fixture();
+    const newest = (connectionId: string, stream: string) =>
+      query.newestEmittedAt?.({ connectionId, stream });
+    expect(await newest("handle-a", "selected")).toBe(1);
+    expect(await newest("handle-a", "private")).toBeNull();
+    deleted.add("handle-a");
+    expect(await newest("handle-a", "selected")).toBeNull();
+  });
   it("does not read outside the link's stream selection", async () => {
     const { query } = await fixture();
     expect(

@@ -3,20 +3,23 @@
 [![CI](https://github.com/vana-com/personal-server-ts/actions/workflows/ci.yml/badge.svg)](https://github.com/vana-com/personal-server-ts/actions/workflows/ci.yml)
 [![npm version](https://img.shields.io/npm/v/@opendatalabs/personal-server-ts)](https://www.npmjs.com/package/@opendatalabs/personal-server-ts)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![node >= 20](https://img.shields.io/badge/node-%3E%3D20-brightgreen)](https://nodejs.org)
-[![TypeScript 5.7](https://img.shields.io/badge/TypeScript-5.7-blue)](https://www.typescriptlang.org)
+[![node >= 22](https://img.shields.io/badge/node-%3E%3D22-brightgreen)](https://nodejs.org)
+[![TypeScript 6.0](https://img.shields.io/badge/TypeScript-6.0-blue)](https://www.typescriptlang.org)
 
 TypeScript implementation of the Vana Data Portability Protocol's Personal Server. Stores user data locally, serves it to authorized users via grant-enforced APIs, and syncs encrypted copies to storage backends.
 
 ## Architecture
 
-NPM workspaces monorepo with three packages:
+NPM workspaces monorepo with six packages:
 
-| Package           | Purpose                                                                |
-| ----------------- | ---------------------------------------------------------------------- |
-| `packages/core`   | Protocol logic — auth, grants, scopes, storage, keys, gateway client   |
-| `packages/server` | Hono HTTP server — routes, middleware, composition root                |
-| `packages/cli`    | Facade package for external tools (`@opendatalabs/personal-server-ts`) |
+| Package                | Purpose                                                                |
+| ---------------------- | ---------------------------------------------------------------------- |
+| `packages/core`        | Protocol logic — auth, grants, scopes, storage, keys, gateway client   |
+| `packages/server`      | Hono HTTP server — routes, middleware, composition root                |
+| `packages/cli`         | Facade package for external tools (`@opendatalabs/personal-server-ts`) |
+| `packages/lite`        | Runtime of the server for a browser or a WebView                       |
+| `packages/front-door`  | Front door for hosted Personal Servers: contracts, keys, sealing       |
+| `packages/stream-sync` | Core of whole-file stream sync, without input or output of its own     |
 
 By default, Personal Server uses `~/personal-server` as its root namespace:
 
@@ -31,7 +34,7 @@ Override the root with `PERSONAL_SERVER_ROOT_PATH` (for example, the Vana deskto
 ## Setup
 
 ```bash
-node -v  # >= 20
+node -v  # >= 22
 npm install
 cp .env.example .env   # dev/test master key — see file for details
 npm run build
@@ -41,7 +44,7 @@ npm run build
 
 ```bash
 npm start             # build + start server
-npm run dev           # run from source (no build step)
+npm run dev           # build once, then run from source and restart on changes
 PERSONAL_SERVER_ROOT_PATH=~/.vana/desktop/personal-server npm start
 ```
 

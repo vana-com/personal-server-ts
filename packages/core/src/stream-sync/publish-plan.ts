@@ -14,9 +14,16 @@
  *
  * - **Version floor.** A run from a connector older than every version that
  *   registered on the stream is refused, whatever it changes (rows, key or
- *   profile, or nothing). A changed primary key is accepted only from a
- *   connector newer than that floor, not only newer than the last writer. The
- *   floor never goes down, and the published profile never goes back.
+ *   profile, or nothing), and so is a changed primary key from a connector
+ *   that is not newer than the head's. The floor never goes down, and the
+ *   published profile never goes back.
+ * - **Changed primary key.** Rows under the old key cannot be matched to rows
+ *   under the new one, so the stream has to start over. A stream that was
+ *   never published does, from a run that read it whole. A published one does
+ *   not: every device checks each record against the stream's one current key,
+ *   and a single record still under the old key (from a device with the older
+ *   connector, or saved before the update) makes the connection unreadable for
+ *   all of them. The run is refused (`key_changed`) and the old rows stay.
  * - **Commit order.** Runs commit in (observedAt, runId) order. A run older
  *   than the newest commit on the stream never commits; an unresolved run
  *   holds back every later run of the stream.
@@ -105,8 +112,6 @@ export interface PlanRun extends CommitStamp {
   readonly profile: HeadProfile;
   /** The run read the stream whole (`full` or a non-incremental stream). */
   readonly full: boolean;
-  /** An unfinished stream cannot replace a head under different record keys. */
-  readonly upsertOnly?: boolean;
   /** The run resumed from another namespace's checkpoint (§2.12). */
   readonly foreignCheckpoint: boolean;
   /** The run holds no intake record for the stream (exact). */
@@ -124,7 +129,12 @@ export interface PlanRun extends CommitStamp {
   readonly inFlight?: boolean;
 }
 
-export type RefusedReason = "connector_update_required" | "out_of_order";
+export type RefusedReason =
+  /** The run's connector is too old for what the stream holds. */
+  | "connector_update_required"
+  /** A newer connector changed the primary key, and the stream cannot start over. */
+  | "key_changed"
+  | "out_of_order";
 
 export type DeferredReason =
   /** The run is not admitted yet, so whether a seed merges is not known. */
@@ -160,6 +170,8 @@ export interface PlanState {
   /** The head the step meets; null when the stream has none. */
   readonly head: PlanHead | null;
   readonly floor: StreamFloor;
+  /** No row of `head` was sent, or can be: a whole read may start it over. */
+  readonly unsent?: boolean;
 }
 
 /**
@@ -218,11 +230,20 @@ export function planStreamStep(state: PlanState, run: PlanRun): StepDecision {
     return { kind: "refused", reason: "connector_update_required" };
   }
   const compat = writerCompatibility(base, run.primaryKey, versus);
-  if (
-    compat.kind === "connector_update_required" ||
-    (run.upsertOnly && compat.kind === "empty_base")
-  ) {
-    return { kind: "refused", reason: "connector_update_required" };
+  if (compat.kind === "connector_update_required") {
+    // The floor can stand above the head: a run at the floor's version is no
+    // older connector, so an update would not help it.
+    const newerThanHead =
+      base !== null &&
+      compareConnectorVersions(run.profile.version, base.profile.version) ===
+        "higher";
+    return {
+      kind: "refused",
+      reason: newerThanHead ? "key_changed" : "connector_update_required",
+    };
+  }
+  if (compat.kind === "empty_base" && !(state.unsent && run.full)) {
+    return { kind: "refused", reason: "key_changed" };
   }
   const used = compat.kind === "empty_base" ? null : base;
   const seedMerged = run.seed === "merged";

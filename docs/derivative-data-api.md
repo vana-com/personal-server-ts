@@ -656,8 +656,9 @@ present, follows the grammar below; the naming rule
 the derived scope a transitive source of itself through other registrations
 (409 `DERIVATIVE_CYCLE`), which is what keeps a chain of recomputes
 bounded. Sources do not have to exist yet: a missing source fails the
-compute ("source scope X has no local data") and the question recomputes
-once the scope arrives and someone reads the answer.
+compute ("source scope X has no local data"). An `"on-change"` question
+recomputes once the scope arrives and someone reads the answer; a
+`"snapshot"` question needs `POST /questions/:id/recompute`.
 
 Registration view (POST, GET, list and recompute):
 
@@ -916,8 +917,8 @@ scope name, the question or provider detail):
 attempts are spent, the scheduler retries the question on a backoff
 schedule (default 1m, 5m, 30m; in-memory, so a restart drops the chain).
 Every other class — and an exhausted backoff — leaves the question
-`failed` until the next source change (which makes it stale, so the next
-reader recomputes it) or `POST /recompute`.
+`failed` until `POST /recompute` or, for an `"on-change"` question, the next
+source change (which makes it stale, so the next reader recomputes it).
 
 Before a compute of a builder-registered question the server re-runs the
 write policy against the live grant and the read coverage of every source:

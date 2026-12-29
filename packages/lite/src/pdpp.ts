@@ -624,7 +624,7 @@ export function createLitePdpp(options: LitePdppOptions, host: HostOptions) {
                 active: true,
                 tokenKind: "owner",
                 subjectId: owner,
-                instanceIds: instancesForSubject(owner),
+                allConnections: true,
               }
             : undefined,
         sourceIdForConnector: (connector) =>
