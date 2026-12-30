@@ -81,6 +81,7 @@ import {
   streamScope,
   bodyPieceBlobName,
   verifySegment,
+  utf8Length,
   type ControlHashes,
   type KeyFieldType,
   type LogKey,
@@ -1231,8 +1232,7 @@ async function snapshotRound(
      * Its size was counted before (`opSize`), so the round's budget is unchanged.
      */
     const spill = async (op: LogOperation): Promise<WireOperation> => {
-      if (op.kind !== "upsert" || JSON.stringify(op.value).length <= target)
-        return op;
+      if (op.kind !== "upsert" || jsonBytes(op.value) <= target) return op;
       const out = await putBodiesOutOfLine(held, scope, [op], target);
       for (const piece of out.pieces) await spool.add(piece.name, piece.cipher);
       return out.ops[0]!;
@@ -1863,25 +1863,30 @@ function cursorOnlyMeta(
   };
 }
 
+/** Segment limits count bytes; a string's length counts UTF-16 units. */
+function jsonBytes(value: unknown): number {
+  return utf8Length(JSON.stringify(value));
+}
+
 /**
  * What `op` adds to a segment. A body longer than `target` goes out of line
  * (`log-bodies.ts`): the segment carries only its piece hashes.
  */
 function opSize(op: LogOperation, target: number): number {
   if (op.kind === "upsert") {
-    const length = JSON.stringify(op.value).length;
+    const length = jsonBytes(op.value);
     return length > target
       ? 260 + 70 * Math.ceil(length / target)
       : 160 + length;
   }
   return op.kind === "delete"
-    ? 160 + JSON.stringify(op.key).length
+    ? 160 + jsonBytes(op.key)
     : 100 + omittedSize(op.omitted);
 }
 
 /** An omission lists its hash and its typed key. */
 function omissionSize(o: LogOmission): number {
-  return 70 + JSON.stringify(o.key).length;
+  return 70 + jsonBytes(o.key);
 }
 
 function omittedSize(omitted: readonly LogOmission[]): number {
