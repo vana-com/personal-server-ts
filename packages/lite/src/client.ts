@@ -266,10 +266,6 @@ export async function startPersonalServer(
       });
   const runtime = options.runtime ?? runtimeBundle!.runtime;
 
-  if (options.active ?? true) {
-    runtime.activate();
-  }
-
   let stopping = false;
   let status: PersonalServerStatus = "ready";
   let relayStatus: PsLiteRelayStatus = "closed";
@@ -319,8 +315,6 @@ export async function startPersonalServer(
     if (earlyOwnerReads)
       void runtimeBundle?.syncManager?.trigger().catch(() => {});
   }
-  if (!earlyOwnerReads) startRelay();
-
   async function readInfo(lookup: boolean): Promise<PersonalServerInfo> {
     if (status === "stopped" && lastInfo) {
       return { ...lastInfo, status: "stopped" };
@@ -789,18 +783,90 @@ export async function startPersonalServer(
     return intake.publicationStatus(runId);
   }
 
-  async function stop(): Promise<void> {
-    if (status === "stopped") return;
-    stopping = true;
-    relayClient?.close("personal-server-stop");
-    relayClient = undefined;
-    runtime.deactivate();
+  /** Attempts every stop step and returns what failed. */
+  async function stopStarted(deactivate: boolean): Promise<unknown[]> {
+    const errors: unknown[] = [];
+    let writersStopped = true;
+    try {
+      relayClient?.close("personal-server-stop");
+      relayClient = undefined;
+    } catch (error) {
+      errors.push(error);
+    }
+    try {
+      if (deactivate) runtime.deactivate();
+    } catch (error) {
+      errors.push(error);
+    }
     // The importer writes through the stores; stop it before they wind down.
-    await runtimeBundle?.importWaker?.stop();
-    await runtimeBundle?.syncManager?.stop?.();
+    try {
+      await runtimeBundle?.importWaker?.stop();
+    } catch (error) {
+      writersStopped = false;
+      errors.push(error);
+    }
+    try {
+      await runtimeBundle?.syncManager?.stop?.();
+    } catch (error) {
+      writersStopped = false;
+      errors.push(error);
+    }
     await Promise.allSettled([...publishing]);
-    await runtimeBundle?.closeStreamSync?.();
-    setStatus("stopped");
+    // Never close the database under a writer that may still be running.
+    if (writersStopped) {
+      try {
+        await runtimeBundle?.closeStreamSync?.();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    return errors;
+  }
+
+  let stopPromise: Promise<void> | undefined;
+  function stop(): Promise<void> {
+    if (stopPromise) return stopPromise;
+    stopping = true;
+
+    // Install the shared result before any teardown callback can re-enter stop.
+    let resolveStop!: () => void;
+    let rejectStop!: (error: unknown) => void;
+    stopPromise = new Promise<void>((resolve, reject) => {
+      resolveStop = resolve;
+      rejectStop = reject;
+    });
+
+    async function teardown(): Promise<void> {
+      const errors = await stopStarted(true);
+      if (errors.length)
+        throw new AggregateError(errors, "Personal Server stop failed");
+      setStatus("stopped");
+    }
+
+    void teardown().then(resolveStop, (error: unknown) => {
+      // A later call tries again: a failed stop must not be final.
+      stopPromise = undefined;
+      rejectStop(error);
+    });
+    return stopPromise;
+  }
+
+  // Start last. If a step fails, the caller gets no handle to stop what the
+  // earlier steps started, so stop it here.
+  const wasAvailable = options.runtime?.isAvailable() ?? false;
+  try {
+    if (options.active ?? true) runtime.activate();
+    if (!earlyOwnerReads) startRelay();
+  } catch (error) {
+    stopping = true;
+    // A supplied runtime that was active before this call stays active.
+    const errors = await stopStarted(!wasAvailable);
+    if (errors.length)
+      options.logger?.warn(
+        { errors },
+        "Personal Server cleanup failed after a failed start",
+      );
+    throw error;
   }
 
   // Only a runtime this function built has passed the door. A supplied
