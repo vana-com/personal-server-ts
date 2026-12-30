@@ -16,7 +16,7 @@ export interface ImportSource {
   readonly network: string;
   readonly revision: string;
   readonly target: ImportTarget;
-  /** Exclusions are counted and not imported; they never delay removal. */
+  /** Exclusions are counted and not imported. */
   readonly exclusions: readonly { reason: string; rows: number }[];
   /** Rows the source inventory counted for this stream; diagnostic, not proof. */
   readonly rows?: number;
@@ -98,7 +98,7 @@ export interface ImportReadback {
 /** Per-copy report contains opaque ids and reasons, never paths or bodies. F.2/F.4. */
 export interface LegacyRetireFileReport {
   readonly file: string;
-  readonly decision: "skipped" | "ready" | "retired" | "changed";
+  readonly decision: "skipped" | "ready" | "retired" | "changed" | "kept";
   readonly reason: string | null;
 }
 
@@ -111,11 +111,13 @@ export interface LegacyRetireReport {
   /** Copies without an importable source. */
   readonly unimported: number;
   readonly readbackFailures: number;
+  /** Copies removal left in place: not every row is proven imported. */
+  readonly kept: number;
   readonly missing: number;
 }
 
 /** Undeclared/unbound inventory cannot invent an ImportTarget. Never import it;
- * removal still includes these old stores. Counts are inventory counts, not proof. */
+ * removal keeps these old stores. Counts are inventory counts, not proof. */
 export interface ImportExclusion {
   readonly kind: "excluded";
   readonly source: string;

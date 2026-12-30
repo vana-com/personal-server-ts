@@ -547,6 +547,61 @@ it("import-declaration-drift-refuses", async () => {
     { n: 2 },
   ]);
 });
+it.each([
+  ["append_only", "mutable_state"],
+  ["mutable_state", "append_only"],
+] as const)(
+  "an unfinished import of an %s stream finishes once the stream is %s",
+  async (before, after) => {
+    const f = await fixture();
+    f.setValues(twoChunks);
+    const as = (semantics: "mutable_state" | "append_only") => ({
+      ...f.source,
+      target: { ...f.source.target, semantics },
+    });
+    const batch = f.db.batch.bind(f.db);
+    let merges = 0;
+    f.db.batch = async (statements) => {
+      if (
+        statements.some((s) => s.sql.startsWith("INSERT INTO records")) &&
+        ++merges === 2
+      )
+        throw new Error("crash");
+      return batch(statements);
+    };
+    await expect(
+      importLegacySource(f.deps, f.ledger, as(before)),
+    ).rejects.toThrow("crash");
+    f.db.batch = batch;
+    // A row written since then wins over the old copy of it.
+    const [live] = await f.db.query<{ record_key: string }>(
+      "SELECT record_key FROM records ORDER BY record_key LIMIT 1",
+    );
+    await f.db.batch([
+      {
+        sql: "UPDATE records SET body = '{\"live\":true}', body_sha256 = 'live', stamp_o = 9, stamp_r = 'run' WHERE record_key = ?",
+        params: [live!.record_key],
+      },
+    ]);
+    const result = await importLegacySource(f.deps, f.ledger, as(after));
+    expect(result).toMatchObject({ kind: "imported", blocked: 1 });
+    expect(await f.db.query("SELECT count(*) AS n FROM records")).toEqual([
+      { n: IMPORT_CHUNK_ROWS + 1 },
+    ]);
+    expect(
+      await f.db.query(
+        "SELECT body, stamp_r FROM records WHERE record_key = ?",
+        [live!.record_key],
+      ),
+    ).toEqual([{ body: '{"live":true}', stamp_r: "run" }]);
+    expect(
+      await f.ledger.get("fixture-revision", "connection", "items"),
+    ).toMatchObject({
+      state: "imported",
+      rows: IMPORT_CHUNK_ROWS + 1,
+    });
+  },
+);
 it("import-typed-key-collision-refuses", async () => {
   const f = await fixture();
   f.setValues([{ id: 1 }, { id: "1" }]);

@@ -139,8 +139,8 @@ export interface LegacyStoreImportOptions {
  *   answer) retires nothing, and the waker logs it and runs again at the next
  *   Account answer or start.
  * - A refused source (unknown stream, a real write already owns it, a deleted
- *   connection) is counted and not retried. Its file is still retired: old
- *   data is a one-time seed, and the database is authoritative.
+ *   connection) is counted, and tried again at the next run. Its file is
+ *   kept: nothing proves its rows arrived.
  * - A failed retirement is logged and leaves the import done. The next run
  *   retires what is left.
  * - Shutdown aborts the run: no further source is read and no file is erased.
@@ -401,8 +401,9 @@ async function retire(
   return { total: report.files, unimported: report.unimported };
 }
 
-/** Read-back is diagnostic only, over the sources this run imported. The copy
- * listing ends once aborted, so no further file is read or erased. */
+/** Read-back covers the sources this run imported; a source without one keeps
+ * its copy. The copy listing ends once aborted, so no further file is read or
+ * erased. */
 function retireAccess(
   deps: LocalSyncDeps,
   access: LegacyAccess,

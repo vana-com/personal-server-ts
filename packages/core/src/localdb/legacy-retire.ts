@@ -10,7 +10,7 @@ import type {
 /** Host capability comes only from switched-owner legacy-access. */
 export interface LegacyRetireAccess {
   copies(): AsyncIterable<LegacyCopy>;
-  /** Diagnostic only: the database is authoritative after the one-time seed. */
+  /** A copy is erased only when every one of its sources passes. */
   readBack(copy: LegacyCopy): Promise<readonly ImportReadback[]>;
   /** Compare id/path/hash under the existing storage lock before unlink. */
   erase(copy: LegacyCopy): Promise<boolean>;
@@ -26,9 +26,11 @@ export interface LegacyRetireOptions {
   readonly reportFile: (report: LegacyRetireFileReport) => void;
 }
 
-/** Full replacement: unsupported sources and read-back bugs are reported, never
- * retention gates. Removal is opt-in; only the host's exact-copy fence can
- * authorize an unlink. Never create or reconnect a database connection here. */
+/** Removal is opt-in, and needs both a passed read-back of every source of the
+ * copy (its receipt, and its rows in the database) and the host's exact-copy
+ * fence. A copy with no importable source, a refused import or a failed
+ * read-back is kept and reported; a later run tries it again. Never create or
+ * reconnect a database connection here. */
 export async function retireLegacyCopies(
   deps: LocalSyncDeps,
   access: LegacyRetireAccess,
@@ -45,6 +47,7 @@ export async function retireLegacyCopies(
     deleted = 0,
     unimported = 0,
     readbackFailures = 0,
+    kept = 0,
     missing = 0;
   const ledger = createImportLedger(deps.db);
   for await (const candidate of access.copies()) {
@@ -107,13 +110,21 @@ export async function retireLegacyCopies(
         return;
       }
       if (!reconciled) options.signal?.throwIfAborted();
+      // Not proven to have arrived: this may be the last copy of its rows.
+      if (!reconciled && diagnostic !== null) {
+        ready--;
+        kept++;
+        report("kept", diagnostic);
+        return;
+      }
       if (!reconciled && !(await access.erase(copy))) {
         ready--;
         report("changed", "copy-changed-or-absent");
         return;
       }
-      // Journaled absence is sufficient even when import was unsupported or a
-      // receipt is missing. Existing receipts may be retired; never synthesize.
+      // Journaled absence is sufficient even when a receipt is missing: an
+      // earlier build erased without this proof. Existing receipts may be
+      // retired; never synthesize.
       const statements = [];
       for (const source of copy.sources) {
         const receipt = await ledger.get(
@@ -137,5 +148,14 @@ export async function retireLegacyCopies(
     };
     await locked(0);
   }
-  return { mode, files, ready, deleted, unimported, readbackFailures, missing };
+  return {
+    mode,
+    files,
+    ready,
+    deleted,
+    unimported,
+    readbackFailures,
+    kept,
+    missing,
+  };
 }

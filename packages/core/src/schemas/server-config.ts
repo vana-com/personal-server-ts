@@ -81,10 +81,7 @@ export const DEFAULTS = {
     // Off by default. When true, the old legacy files, a one-time seed, are
     // removed after this server's own import of them finishes, for a switched
     // owner. When false the same step only reads them back and reports.
-    // REPAIR BEFORE THIS SETTING IS TURNED ON: `retireLegacyCopies` also erases
-    // the files of a source whose import or read-back failed, so the last copy
-    // of those records can be gone. The design says a failed read-back does not
-    // stop the removal: confirm that, or keep the files of such a source.
+    // A file whose import or read-back failed, or that no source names, stays.
     retireLegacy: false,
     // Period of the registry change probe, in milliseconds: one cheap read of
     // "did anything change?" that starts a sync cycle early. 0 turns it off.

@@ -237,12 +237,29 @@ it("does not start erase after shutdown during read-back", async () => {
   expect(f.present()).not.toBeNull();
 });
 
-it("read-back bugs are reported and do not block enabled replacement", async () => {
+it("a copy whose read-back fails is kept", async () => {
   const f = await fixture();
   f.access.readBack = async () => [
     { ...(await f.proof())[0]!, pass: false, reason: "record_mismatch" },
   ];
-  expect(await f.run()).toMatchObject({ deleted: 1 });
+  expect(await f.run()).toMatchObject({ deleted: 0, ready: 0, kept: 1 });
+  expect(f.access.erase).not.toHaveBeenCalled();
+  expect(f.reports[0]).toMatchObject({
+    decision: "kept",
+    reason: "record_mismatch",
+  });
+  expect(await f.states()).toEqual([{ state: "imported" }]);
+});
+it("a copy whose read-back throws is kept, and removed once it passes", async () => {
+  const f = await fixture();
+  const readBack = f.access.readBack;
+  f.access.readBack = async () => {
+    throw new Error("unavailable");
+  };
+  expect(await f.run()).toMatchObject({ deleted: 0, kept: 1 });
+  expect(f.present()).not.toBeNull();
+  f.access.readBack = readBack;
+  expect(await f.run()).toMatchObject({ deleted: 1, kept: 0 });
   expect(f.present()).toBeNull();
 });
 it("removal stays off by default and dry runs cannot erase", async () => {
@@ -257,21 +274,23 @@ it("removal stays off by default and dry runs cannot erase", async () => {
     expect(await f.states()).toEqual([{ state: "imported" }]);
   }
 });
-it("unimported copies are counted and removed with the rest", async () => {
+it("unimported copies are counted and kept", async () => {
   const f = await fixture([]);
   expect(await f.run()).toMatchObject({
-    deleted: 1,
+    deleted: 0,
+    kept: 1,
     unimported: 1,
     readbackFailures: 0,
   });
-  expect(f.present()).toBeNull();
+  expect(f.present()).not.toBeNull();
 });
-it("missing import proof is reported without blocking removal", async () => {
+it("a copy with no import proof is kept", async () => {
   const f = await fixture();
   f.access.readBack = async () => [];
-  expect(await f.run()).toMatchObject({ deleted: 1, readbackFailures: 1 });
+  expect(await f.run()).toMatchObject({ deleted: 0, readbackFailures: 1 });
+  expect(f.present()).not.toBeNull();
   expect(f.reports[0]).toMatchObject({
-    decision: "retired",
+    decision: "kept",
     reason: "missing-import-proof",
   });
 });

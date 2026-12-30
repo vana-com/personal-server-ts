@@ -61,9 +61,9 @@ describe("zero-replica-outbox-after-import-and-retire", () => {
     });
     expect(lineOf(run.lines, "legacy retirement finished")).toMatchObject({
       mode: "delete",
-      deleted: 6,
+      deleted: 5,
     });
-    expect(filesLeft(root)).toEqual([]);
+    expect(filesLeft(root)).toEqual(["orphan.notes.json"]);
 
     const { door, counts } = readIndex(root, (db) => ({
       door: db.prepare("SELECT off, capturing FROM pdpp_replica_door").all(),

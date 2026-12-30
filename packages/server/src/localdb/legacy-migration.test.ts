@@ -17,6 +17,9 @@ import {
   STREAMS,
   ROWS_PER_STREAM,
   boot,
+  CONNECTION_ID,
+  CONNECTOR,
+  ORPHAN_SCOPE,
   direct,
   filesLeft,
   lineOf,
@@ -31,6 +34,9 @@ import {
   writeLegacyStore,
   type Declared,
 } from "./legacy-migration-fixture.test-utils.js";
+
+/** No binding names it, so nothing proves its rows arrived. */
+const ORPHAN_FILE = `${ORPHAN_SCOPE}.json`;
 
 const contexts: ServerContext[] = [];
 const closers: Array<() => Promise<void>> = [];
@@ -106,7 +112,8 @@ describe("legacy-migration-nine-stream-real-db", () => {
     expect(lineOf(run.lines, "legacy retirement finished")).toMatchObject({
       mode: "delete",
       files: 6,
-      deleted: 6,
+      deleted: 5,
+      kept: 1,
       unimported: 1,
       readbackFailures: 0,
     });
@@ -143,9 +150,10 @@ describe("legacy-migration-nine-stream-real-db", () => {
       ),
     ).toEqual([{ state: "retired", n: 9 }]);
 
-    // Old files are gone; the retained versions of the old store are not.
-    expect(filesLeft(root)).toEqual([]);
-    expect(legacyCounts(root)).toEqual({ ...before, files: { n: 0 } });
+    // Imported files are gone; the file no source names stays, and so do the
+    // retained versions of the old store.
+    expect(filesLeft(root)).toEqual([ORPHAN_FILE]);
+    expect(legacyCounts(root)).toEqual({ ...before, files: { n: 1 } });
 
     // Identical replay, on a same-root reopen: nothing is read again, and the
     // database holds the same rows and the same change log.
@@ -230,7 +238,7 @@ describe("legacy-migration-seed-first", () => {
     expect(lineOf(run.lines, "legacy store import finished")).toMatchObject({
       imported: 9,
     });
-    expect(filesLeft(root)).toEqual([]);
+    expect(filesLeft(root)).toEqual([ORPHAN_FILE]);
   }, 180_000);
 });
 
@@ -266,7 +274,7 @@ describe("legacy-migration-switched-owner-only", () => {
     expect((await switched.finished).message).toBe(
       "legacy retirement finished",
     );
-    expect(filesLeft(root)).toEqual([]);
+    expect(filesLeft(root)).toEqual([ORPHAN_FILE]);
   }, 180_000);
 
   it("the runner itself refuses an owner that is not switched, before reading or erasing", async () => {
@@ -417,6 +425,50 @@ describe("legacy-migration-no-old-writer", () => {
   }, 60_000);
 });
 
+describe("legacy-migration-stream-state-of-an-older-declaration", () => {
+  /** A stream an earlier run started, and an import that never finished. */
+  async function started(state: { semantics: string; primaryKey: string }) {
+    const { base, root } = await world();
+    writeLegacyStore(root, { repositories: rowsOf("repositories") });
+    const h = await direct(base, root, { retireLegacy: true });
+    closers.push(h.close);
+    await h.local.batch([
+      {
+        sql: "INSERT INTO connections (connection_id, connector, ns, generation, control_state) VALUES (?, ?, '', 1, 'active')",
+        params: [CONNECTION_ID, CONNECTOR],
+      },
+      {
+        sql: "INSERT INTO stream_state (connection_id, stream, primary_key, semantics, incremental) VALUES (?, 'repositories', ?, ?, 1)",
+        params: [CONNECTION_ID, state.primaryKey, state.semantics],
+      },
+    ]);
+    await h.run();
+    return { h, root };
+  }
+
+  it("imports a stream that was append_only, then removes its file", async () => {
+    const { h, root } = await started({
+      semantics: "append_only",
+      primaryKey: '["id"]',
+    });
+    expect(h.runner.report()!.refused).toEqual([]);
+    expect(await h.records("repositories")).toHaveLength(ROWS_PER_STREAM);
+    expect(filesLeft(root)).toEqual([ORPHAN_FILE]);
+  }, 60_000);
+
+  it("keeps the file of a stream whose import is refused", async () => {
+    const { h, root } = await started({
+      semantics: "mutable_state",
+      primaryKey: '["other"]',
+    });
+    expect(h.runner.report()!.refused).toEqual([
+      { reason: "invalid_record", streams: 1, rows: ROWS_PER_STREAM },
+    ]);
+    expect(await h.records("repositories")).toEqual([]);
+    expect(filesLeft(root)).toEqual(["github.repositories.json", ORPHAN_FILE]);
+  }, 60_000);
+});
+
 describe("legacy-migration-missing-seam-fails", () => {
   it("fails closed, reading and erasing nothing, when a seam is missing", async () => {
     const { base, root } = await world();
@@ -480,9 +532,10 @@ describe("legacy-migration-missing-seam-fails", () => {
     });
     expect(lineOf(later.lines, "legacy retirement finished")).toMatchObject({
       mode: "delete",
-      deleted: 6,
+      deleted: 5,
+      kept: 1,
     });
-    expect(filesLeft(root)).toEqual([]);
+    expect(filesLeft(root)).toEqual([ORPHAN_FILE]);
   }, 120_000);
 
   it("a missing verified manifest imports nothing; with removal off the files stay", async () => {

@@ -134,15 +134,20 @@ export function createLocalSeed(options: {
     connector: string,
     stream: string,
     upload: Pick<SeedDescriptor, "profile" | "primaryKey">,
+    /** The upload was admitted against its own version when it was staged. */
+    admitted = false,
   ) {
-    const artifacts = [...options.manifests()].flatMap((document) => {
+    const retained = [...options.manifests()].flatMap((document) => {
       const artifact = manifestArtifact(document);
-      return artifact &&
-        artifact.declarations.connector === connector &&
-        artifact.declarations.version === upload.profile.version
-        ? [artifact]
-        : [];
+      return artifact?.declarations.connector === connector ? [artifact] : [];
     });
+    const own = retained.filter(
+      ({ declarations }) => declarations.version === upload.profile.version,
+    );
+    // An import cut off by an app update leaves an upload of a version that is
+    // no longer retained. The connector's one current artifact stands in for
+    // it: the checks below still require the same stream and primary key.
+    const artifacts = admitted && own.length === 0 ? retained : own;
     const declaration =
       artifacts.length === 1
         ? artifacts[0]!.declarations.streams.find((s) => s.name === stream)
@@ -213,7 +218,7 @@ export function createLocalSeed(options: {
           continue;
         }
         if (!targetKnown) continue;
-        const declaration = declarationFor(connector, stream, upload);
+        const declaration = declarationFor(connector, stream, upload, true);
         const imported: ImportSource = {
           source: sourceName(install, connector),
           owner: deps.ownerAddress,

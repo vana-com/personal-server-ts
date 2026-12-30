@@ -16,7 +16,7 @@ import type {
 
 /** Check the imported seed, not equality with an obsolete legacy projection.
  * Valid current database values are authoritative even when their bodies differ.
- * Failures are diagnostic bug reports; retirement never depends on this result.
+ * A failure keeps the old copy: retirement erases only what passes.
  * Caller owns the connection queue. No durable status or data writes here. */
 export async function readBackLegacyImport(
   deps: LocalSyncDeps,

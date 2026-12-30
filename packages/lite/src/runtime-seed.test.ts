@@ -45,11 +45,17 @@ const declaration = {
     { name: "items", semantics: "mutable_state" as const, primaryKey: ["id"] },
   ],
 };
-const manifest = JSON.stringify({
-  connector_key: declaration.connector,
-  version: declaration.version,
-  streams: [{ name: "items", semantics: "mutable_state", primary_key: ["id"] }],
-});
+const manifestOf = (
+  version: string,
+  semantics: "mutable_state" | "append_only",
+  primaryKey = ["id"],
+) =>
+  JSON.stringify({
+    connector_key: declaration.connector,
+    version,
+    streams: [{ name: "items", semantics, primary_key: primaryKey }],
+  });
+const manifest = manifestOf(declaration.version, "mutable_state");
 async function fixture() {
   vi.stubGlobal("indexedDB", new IDBFactory());
   const temporary = join(homedir(), ".tmp");
@@ -80,7 +86,7 @@ async function fixture() {
       },
     };
   });
-  const boot = async (switched = true) => {
+  const boot = async (switched = true, retained = manifest) => {
     const create = switched
       ? createSwitchedIndexedDbPsLiteRuntime
       : createIndexedDbPsLiteRuntime;
@@ -97,7 +103,7 @@ async function fixture() {
       streamSyncRegistry: registry,
       streamSyncBlobs: blobs,
       streamSyncDeclarations: () => declaration,
-      streamSyncRetainedManifests: () => [manifest],
+      streamSyncRetainedManifests: () => [retained],
       configDefaults: {
         sync: { enabled: false },
         gateway: { url: "https://gateway.local" },
@@ -273,6 +279,57 @@ it("resumes a staged phone snapshot after a merge crash without duplicate change
   ).toEqual([{ n: 2 }]);
   expect(await read(reopened)).toMatchObject({
     data: { records: expect.arrayContaining([{ id: "a" }, { id: "b" }]) },
+  });
+});
+/** Stages a seed under the append_only declaration and stops the app after the
+ * first merge batch: the stream's state exists, its receipt does not. */
+async function unfinishedAppendOnlySeed() {
+  const f = await fixture();
+  const context = await f.boot(true, manifestOf("1", "append_only"));
+  f.crashAfterMerges(3);
+  await expect(
+    context.runtime.streamSyncSeed!.put(
+      "fixture-source",
+      "items",
+      body([{ id: "a" }, { id: "b" }]),
+    ),
+  ).rejects.toThrow("seed_merge_crash");
+  expect(await f.driver().query("SELECT semantics FROM stream_state")).toEqual([
+    { semantics: "append_only" },
+  ]);
+  expect(await f.driver().query("SELECT * FROM import_ledger")).toEqual([]);
+  await context.syncManager?.stop();
+  await context.closeStreamSync?.();
+  contexts.splice(contexts.indexOf(context), 1);
+  return f;
+}
+it("finishes an append_only seed after an update that declares the stream mutable_state", async () => {
+  const f = await unfinishedAppendOnlySeed();
+  const updated = await f.boot(true, manifestOf("2", "mutable_state"));
+  expect(
+    await updated.runtime.streamSyncSeed!.status("fixture-source"),
+  ).toEqual({ targetKnown: true, streams: { items: { state: "merged" } } });
+  expect(await read(updated)).toMatchObject({
+    data: { records: [{ id: "a" }, { id: "b" }] },
+  });
+});
+it("keeps an unfinished seed staged when the updated connector has another key", async () => {
+  const f = await unfinishedAppendOnlySeed();
+  const updated = await f.boot(
+    true,
+    manifestOf("2", "mutable_state", ["other"]),
+  );
+  await expect(
+    updated.runtime.streamSyncSeed!.status("fixture-source"),
+  ).rejects.toMatchObject({ errorCode: "SEED_BAD_DESCRIPTOR" });
+  // Back on a declaration that fits, the same upload still imports.
+  await updated.syncManager?.stop();
+  await updated.closeStreamSync?.();
+  contexts.splice(contexts.indexOf(updated), 1);
+  const back = await f.boot(true, manifestOf("3", "mutable_state"));
+  expect(await back.runtime.streamSyncSeed!.status("fixture-source")).toEqual({
+    targetKnown: true,
+    streams: { items: { state: "merged" } },
   });
 });
 it("does not open the database or consume a seed body while Account is unknown or Off", async () => {
