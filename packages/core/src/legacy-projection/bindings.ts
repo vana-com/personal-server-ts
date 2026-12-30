@@ -1833,7 +1833,7 @@ const chatgptConversations: LegacyScopeBinding = {
   lossy: [
     "Conversation create/update times pass through as null when the source lacks them, matching legacy's listed?.create_time ?? fetched.create_time ?? null fallback.",
     "fetched_at is the projection time (options.now, else the wall clock), matching legacy's per-run toConversationRecord timestamp.",
-    "A conversation without complete current-branch message evidence, a valid id, or valid timestamps is dropped and counted in a records_dropped diagnostic; nested full threads are not invented. Messages whose conversation is absent are dropped and counted the same way.",
+    "The current branch is the parent chain from current_node. A conversation whose chain is broken, or without a current-branch message count, a valid id, or valid timestamps is dropped and counted in a records_dropped diagnostic; nested full threads are not invented. Messages whose conversation is absent are dropped and counted the same way.",
     "Only user/assistant text or multimodal_text messages with nonempty string content are retained, matching the legacy connector's walkMessages filter; message_count is the retained count.",
     "A missing title becomes 'Untitled', matching the legacy connector's toConversationRecord fallback; model_slug is renamed to model.",
     "Legacy message ids are source node ids. ChatGPT 0.3.0 stores a message under '<conversation_id>:<node_id>' (and links parent_id the same way); the projection strips that prefix, reads a bare pre-0.3.0 id as it is, and counts a node stored under both forms once, preferring the 0.3.0 row.",
@@ -1942,19 +1942,15 @@ const chatgptConversations: LegacyScopeBinding = {
         id,
         messagesByConversation.get(id),
       );
-      const branch = [...byNode.values(), ...unkeyed].filter(
-        (m) => m.on_current_branch === true,
-      );
-      if (branch.length !== message_count_on_current_branch) {
-        drop("Current branch message count does not match conversation");
-        continue;
-      }
+      // The parent links say what is on the current branch. The stored
+      // `on_current_branch` flags can be stale: a run that renews only part
+      // of a conversation (after a regenerated answer) leaves the old ones.
       const ordered: Record<string, unknown>[] = [];
       const seen = new Set<string>();
       let node = typeof current_node === "string" ? current_node : null;
       while (node && !seen.has(node)) {
         const message = byNode.get(node);
-        if (!message || message.on_current_branch !== true) break;
+        if (!message) break;
         seen.add(node);
         ordered.push(message);
         node =
@@ -1962,8 +1958,22 @@ const chatgptConversations: LegacyScopeBinding = {
             ? chatgptNodeId(id, message.parent_id)
             : null;
       }
-      if (ordered.length !== branch.length) {
-        drop("Current branch message chain is incomplete");
+      // Complete: no cycle, and either the walk reached the root or it found
+      // every declared message (the root's own parent may not be stored).
+      const cycle = node !== null && seen.has(node);
+      const complete =
+        !cycle &&
+        (ordered.at(-1)?.parent_id === null ||
+          ordered.length >= message_count_on_current_branch);
+      if (!complete) {
+        const flagged = [...byNode.values(), ...unkeyed].filter(
+          (m) => m.on_current_branch === true,
+        );
+        drop(
+          flagged.length !== message_count_on_current_branch
+            ? "Current branch message count does not match conversation"
+            : "Current branch message chain is incomplete",
+        );
         continue;
       }
       ordered.reverse();

@@ -2760,6 +2760,56 @@ describe("projectPdppRecordsToLegacyPayload", () => {
         return result;
       };
 
+      // A later run renews only some of a conversation's rows, so the flags of
+      // the others still describe the branch before the regeneration.
+      it.each([
+        {
+          after: "an answer was regenerated",
+          tip: "n3",
+          flags: { n2: true, n3: true },
+        },
+        {
+          after: "the user went back to the first answer",
+          tip: "n2",
+          flags: { n2: false, n3: true },
+        },
+      ])(
+        "follows the parent links over stale branch flags after $after",
+        ({ tip, flags }) => {
+          const result = projected(
+            project([
+              conversation("c1", 2, tip),
+              message("c1", "n1", null, "question"),
+              message("c1", "n2", "n1", "first answer", {
+                onBranch: flags.n2,
+              }),
+              message("c1", "n3", "n1", "second answer", {
+                onBranch: flags.n3,
+              }),
+            ]),
+          );
+          expect(result.diagnostics).toBeUndefined();
+          const payload = result.payload as {
+            conversations: { messages: { id: string }[] }[];
+          };
+          expect(payload.conversations[0]?.messages.map((m) => m.id)).toEqual([
+            "n1",
+            tip,
+          ]);
+        },
+      );
+
+      it("leaves out a conversation whose parent links form a cycle", () => {
+        const result = projected(
+          project([
+            conversation("c1", 2),
+            message("c1", "n1", "n2", "first"),
+            message("c1", "n2", "n1", "second"),
+          ]),
+        );
+        expect(result.payload).toEqual({ conversations: [], total: 0 });
+      });
+
       it("walks scoped parent links from current_node and gives legacy the node ids", () => {
         const result = projected(
           project([
