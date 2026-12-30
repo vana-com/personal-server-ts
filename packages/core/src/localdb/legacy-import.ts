@@ -544,18 +544,20 @@ async function importFence(
     return "unknown_control";
   const [state] = await deps.db.query<{
     primary_key: string;
-    semantics: string;
     incremental: number;
     last_delete_version: number;
   }>(
-    "SELECT primary_key, semantics, incremental, last_delete_version FROM stream_state WHERE connection_id = ? AND stream = ?",
+    "SELECT primary_key, incremental, last_delete_version FROM stream_state WHERE connection_id = ? AND stream = ?",
     [source.target.connectionId, source.target.stream],
   );
   if (state && state.last_delete_version !== 0) return "connection_deleted";
+  // The stream's semantics is not compared, here or in `guardImport`. A stream
+  // keeps the semantics of its first writer, so after a connector update that
+  // changes it the import would be refused for good. The import only fills
+  // absent keys (`fillOnly`), which is the same under either semantics.
   if (
     state &&
     (state.primary_key !== JSON.stringify(source.target.primaryKey) ||
-      state.semantics !== source.target.semantics ||
       state.incremental !== (source.target.incremental ? 1 : 0))
   )
     return "invalid_record";
@@ -637,7 +639,7 @@ function guardImport(
       sql: "CREATE TEMP TABLE IF NOT EXISTS import_guard (op TEXT PRIMARY KEY, ok INTEGER NOT NULL CHECK(ok = 1))",
     },
     {
-      sql: `INSERT INTO import_guard SELECT ?, CASE WHEN ? = COALESCE((SELECT epoch FROM connector_delete_epochs WHERE connector=?),0) AND EXISTS(SELECT 1 FROM connections c WHERE c.connection_id = ? AND c.connector = ? AND c.generation = 1 AND c.control_state IN ('active','absent') AND c.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM delete_intents d WHERE d.connector = c.connector) AND NOT EXISTS(SELECT 1 FROM legacy_retirements r WHERE r.connector = c.connector AND (r.state = 'open' OR ${RETIRED_SCOPE}))) AND NOT EXISTS(SELECT 1 FROM stream_state s WHERE s.connection_id = ? AND s.stream = ? AND (s.last_delete_version <> 0 OR s.primary_key <> ? OR s.semantics <> ? OR s.incremental <> ?)) THEN 1 ELSE 0 END`,
+      sql: `INSERT INTO import_guard SELECT ?, CASE WHEN ? = COALESCE((SELECT epoch FROM connector_delete_epochs WHERE connector=?),0) AND EXISTS(SELECT 1 FROM connections c WHERE c.connection_id = ? AND c.connector = ? AND c.generation = 1 AND c.control_state IN ('active','absent') AND c.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM delete_intents d WHERE d.connector = c.connector) AND NOT EXISTS(SELECT 1 FROM legacy_retirements r WHERE r.connector = c.connector AND (r.state = 'open' OR ${RETIRED_SCOPE}))) AND NOT EXISTS(SELECT 1 FROM stream_state s WHERE s.connection_id = ? AND s.stream = ? AND (s.last_delete_version <> 0 OR s.primary_key <> ? OR s.incremental <> ?)) THEN 1 ELSE 0 END`,
       params: [
         op,
         epoch,
@@ -648,7 +650,6 @@ function guardImport(
         connectionId,
         stream,
         JSON.stringify(primaryKey),
-        semantics,
         incremental ? 1 : 0,
       ],
     },
