@@ -968,6 +968,72 @@ describe("startPersonalServer lite handle", () => {
     await expect(res.json()).resolves.toMatchObject({ scopes: [] });
   });
 
+  it("shares the same stop result, including when re-entered by a callback", async () => {
+    const gateway = createGateway();
+    const runtime = createRuntime(gateway);
+    const deactivate = vi.spyOn(runtime, "deactivate");
+    let nestedStop: Promise<void> | undefined;
+    const ps: Awaited<ReturnType<typeof startPersonalServer>> =
+      await startPersonalServer({
+        runtime,
+        relay: false,
+        localOrigin: ORIGIN,
+        onStatus(status) {
+          if (status === "stopped") nestedStop = ps.stop();
+        },
+      });
+
+    const first = ps.stop();
+    const second = ps.stop();
+    expect(second).toBe(first);
+    await first;
+    expect(nestedStop).toBe(first);
+    expect(deactivate).toHaveBeenCalledTimes(1);
+    await expect(ps.info()).resolves.toMatchObject({ status: "stopped" });
+  });
+
+  it("attempts runtime deactivation after relay close throws", async () => {
+    const gateway = createGateway();
+    const runtime = createRuntime(gateway);
+    const closeError = new Error("synthetic socket close failure");
+    const close = vi.fn(() => {
+      throw closeError;
+    });
+    const deactivate = vi.spyOn(runtime, "deactivate");
+    const ps = await startPersonalServer({
+      runtime,
+      relay: {
+        sessionId: "session-1",
+        publicSuffix: "relay.example",
+        webSocketFactory(_url) {
+          return {
+            binaryType: "arraybuffer",
+            readyState: 1,
+            OPEN: 1,
+            CONNECTING: 0,
+            onopen: null,
+            onmessage: null,
+            onclose: null,
+            onerror: null,
+            send: vi.fn(),
+            close,
+          };
+        },
+      },
+      localOrigin: ORIGIN,
+      gateway,
+    });
+
+    const first = ps.stop();
+    expect(ps.stop()).toBe(first);
+    await expect(first).rejects.toMatchObject({ errors: [closeError] });
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(deactivate).toHaveBeenCalledTimes(1);
+    expect(runtime.isAvailable()).toBe(false);
+    await ps.stop();
+    await expect(ps.info()).resolves.toMatchObject({ status: "stopped" });
+  });
+
   it("stops idempotently", async () => {
     const ps = await startPersonalServer({
       runtime: createRuntime(createGateway()),

@@ -387,7 +387,7 @@ export function startPsLiteRelayClient(
   let issueToken: string | undefined;
   let closed = false;
   // Every stream and callback belongs to one socket, never its replacement.
-  let socket: PsLiteRelayWebSocket;
+  let socket!: PsLiteRelayWebSocket;
   let reconnectAttempts = 0;
   let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1030,7 +1030,16 @@ export function startPsLiteRelayClient(
     };
   }
 
-  connect();
+  try {
+    connect();
+  } catch (error) {
+    // No client is returned to close what this attempt opened. The socket is
+    // still unset when its factory is what threw.
+    closed = true;
+    stopVisibilityListener();
+    socket?.close(1000, "relay-start-failed");
+    throw error;
+  }
 
   // Drained = no HTTP streams in flight and nothing queued in the socket's
   // send buffer. Only an OPEN socket can still be flushing; a closed or

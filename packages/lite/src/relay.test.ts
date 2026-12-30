@@ -297,6 +297,24 @@ describe("relay stream lifetime", () => {
 });
 
 describe("startPsLiteRelayClient", () => {
+  it("closes the socket it opened when starting fails", () => {
+    const failure = new Error("synthetic status handler failure");
+    const socket = new FakeRelayWebSocket();
+
+    expect(() =>
+      startPsLiteRelayClient({
+        sessionId: "session123",
+        runtime: createTestRuntime(),
+        tls: false,
+        webSocketFactory: () => socket,
+        onStatus: () => {
+          throw failure;
+        },
+      }),
+    ).toThrow(failure);
+    expect(socket.readyState).toBe(3);
+  });
+
   it("adapts PoC relay streams into the browser PS Lite API runtime", async () => {
     const sockets: FakeRelayWebSocket[] = [];
     const runtime = createTestRuntime({

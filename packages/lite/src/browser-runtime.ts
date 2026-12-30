@@ -301,6 +301,28 @@ export interface IndexedDbPsLiteRuntime {
 export async function createIndexedDbPsLiteRuntime(
   options: IndexedDbPsLiteRuntimeOptions,
 ): Promise<IndexedDbPsLiteRuntime> {
+  // Sync starts partway through the build. If a later step fails, the caller
+  // gets no bundle to stop it with, and a retry would add a second writer.
+  let stopStartedSync: (() => Promise<void>) | undefined;
+  try {
+    return await buildIndexedDbPsLiteRuntime(options, (stop) => {
+      stopStartedSync = stop;
+    });
+  } catch (error) {
+    await stopStartedSync?.().catch((cleanup: unknown) => {
+      options.logger?.warn(
+        { err: cleanup },
+        "Could not stop sync after a failed start",
+      );
+    });
+    throw error;
+  }
+}
+
+async function buildIndexedDbPsLiteRuntime(
+  options: IndexedDbPsLiteRuntimeOptions,
+  onSyncStarted: (stop: () => Promise<void>) => void,
+): Promise<IndexedDbPsLiteRuntime> {
   const dbName = options.dbName ?? "personal-server-lite";
   const injected = options.persistence;
   if (injected !== undefined)
@@ -520,6 +542,11 @@ export async function createIndexedDbPsLiteRuntime(
     streamSyncRead = sync.streamSyncRead;
     streamSyncIntake = sync.streamSyncIntake;
     streamSyncSeed = sync.streamSyncSeed;
+    // Only the manager built here: a supplied one belongs to the caller.
+    onSyncStarted(async () => {
+      await sync.syncManager.stop();
+      await sync.closeStreamSync();
+    });
   }
   const replicationHost = options.replicaHost
     ? await createLiteReplication({
